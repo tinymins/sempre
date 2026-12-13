@@ -1,37 +1,44 @@
-import Editor, { loader, type Monaco } from '@monaco-editor/react'
-import * as monaco from 'monaco-editor'
-import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker'
-import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker.js?worker'
+import { json, jsonLanguage } from '@codemirror/lang-json'
+import { linter, lintGutter } from '@codemirror/lint'
+import CodeMirror, { EditorState, EditorView } from '@uiw/react-codemirror'
+import { parse, printParseErrorCode, type ParseError } from 'jsonc-parser'
+import { useEffect, useMemo, useState } from 'react'
 import type { CodeEditorProps } from './CodeEditor'
-import { defineCodeEditorThemes, useCodeEditorTheme } from './CodeEditorTheme'
-import { CodePanel } from './CodePanel'
 
-Object.assign(self, { MonacoEnvironment: {
-  getWorker(_workerId: string, label: string) {
-    return label === 'json' ? new JsonWorker() : new EditorWorker()
-  },
-} })
-loader.config({ monaco })
+const jsonc = [
+  json(),
+  jsonLanguage.data.of({ commentTokens: { line: '//', block: { open: '/*', close: '*/' } } }),
+  lintGutter(),
+  linter(view => {
+    const errors: ParseError[] = []
+    parse(view.state.doc.toString(), errors, { allowTrailingComma: true, allowEmptyContent: true })
+    return errors.map(({ offset, length, error }) => ({
+      from: offset,
+      to: offset + length,
+      severity: 'error' as const,
+      message: printParseErrorCode(error).replace(/([a-z])([A-Z])/g, '$1 $2'),
+    }))
+  }),
+]
 
-export default function CodeEditorRuntime({ value, onChange, readOnly = false, height = 320, language = 'json', ariaLabel, appearance = 'panel' }: CodeEditorProps) {
-  const theme = useCodeEditorTheme()
+export default function CodeEditorRuntime({ value, onChange, readOnly = false, language, ariaLabel, appearance }: CodeEditorProps) {
   const plain = appearance === 'plain'
-  const editor = <Editor
-        height={height}
-        language={language}
-        value={value}
-        theme={plain ? 'sempre-subscription' : theme}
-        beforeMount={(instance: Monaco) => {
-          instance.languages.json.jsonDefaults.setDiagnosticsOptions({ validate: true, allowComments: true, trailingCommas: 'ignore' })
-          defineCodeEditorThemes(instance)
-          instance.editor.defineTheme('sempre-subscription', { base: 'vs-dark', inherit: true, rules: [], colors: { 'editor.background': '#141414' } })
-        }}
-        onChange={(next) => { if (!readOnly) onChange?.(next ?? '') }}
-        options={{ automaticLayout: true, ariaLabel, fontSize: plain ? 14 : 13, fontFamily: plain ? "Menlo, Monaco, 'Courier New', monospace" : 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace', lineHeight: plain ? 0 : 20, padding: { top: plain ? 0 : 12, bottom: plain ? 0 : 12 }, ...(plain ? { selectOnLineNumbers: true, renderControlCharacters: true, renderWhitespace: 'all' as const } : {}), minimap: { enabled: false }, readOnly, scrollBeyondLastLine: false, tabSize: 2, wordWrap: 'on' }}
-      />
-  if (plain) return <div className={`overflow-hidden rounded border ${readOnly ? 'border-gray-500 opacity-60 dark:border-gray-500' : 'border-gray-300 dark:border-gray-600'}`}>{editor}</div>
-  return <CodePanel language={language} padded={false} className={height === '100%' ? 'acme-code-panel--fill' : undefined}>
-    <div className={height === '100%' ? 'absolute inset-0' : undefined}>{editor}
-    </div>
-  </CodePanel>
+  const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'))
+  useEffect(() => {
+    if (plain) return
+    const root = document.documentElement
+    const observer = new MutationObserver(() => setDark(root.classList.contains('dark')))
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] })
+    return () => observer.disconnect()
+  }, [plain])
+
+  const extensions = useMemo(() => [
+    EditorView.lineWrapping,
+    EditorState.tabSize.of(2),
+    EditorView.contentAttributes.of({ 'aria-label': ariaLabel ?? language ?? '', 'aria-readonly': String(readOnly) }),
+    language === 'json' ? jsonc : [],
+  ], [ariaLabel, language, readOnly])
+
+  return <CodeMirror className="h-full" height="100%" theme={plain || dark ? 'dark' : 'light'}
+    value={value} extensions={extensions} readOnly={readOnly} editable={!readOnly} onChange={readOnly ? undefined : onChange} />
 }

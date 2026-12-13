@@ -7,13 +7,6 @@ import type { SubscriptionConfigurationContext, SubscriptionProfile } from '@/li
 import ProxySubscribeEditor, { type ProxySubscribeEditorRef, type ProxySubscribeSaveState } from './ProxySubscribeEditor'
 
 vi.mock('@/features/proxy-settings/useFetchProxies', () => ({ useSourceProxyOptions: () => undefined }))
-vi.mock('@monaco-editor/react', () => ({
-  default: ({ value = '', onChange, options }: { value?: string; onChange?: (value: string) => void; options?: { readOnly?: boolean } }) => (
-    <textarea aria-label="JSONC editor" value={value} readOnly={options?.readOnly} onChange={(event) => onChange?.(event.target.value)} />
-  ),
-  loader: { config: vi.fn() },
-}))
-vi.mock('monaco-editor', () => ({}))
 
 const profile: SubscriptionProfile = {
   id: 'profile-1',

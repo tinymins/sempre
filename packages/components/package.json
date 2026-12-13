@@ -16,8 +16,10 @@
     "@emoji-mart/data": "^1.2.1",
     "@emoji-mart/react": "^1.1.1",
     "@floating-ui/react": "^0.27.19",
-    "@monaco-editor/react": "^4.7.0",
-    "monaco-editor": "^0.52.2",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lint": "^6.9.7",
+    "@uiw/react-codemirror": "^4.25.11",
+    "jsonc-parser": "^3.3.1",
     "lucide-react": "latest"
   },
   "peerDependencies": {
