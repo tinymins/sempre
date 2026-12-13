@@ -1,5 +1,5 @@
 export default {
-  "proxies.title": "プロキシ設定",
+  "proxies.title": "アウトバウンドと中継",
   "proxies.nodesTab": "プロキシノード",
   "proxies.rulesTab": "プロキシルール",
   "proxies.description": "購読の取得とリソース中継に使用するプロキシ接続を管理します。",

@@ -1,9 +1,38 @@
-import { useModalState } from './use-modal-state'
-import { ProxySettingsPage } from './proxies/ProxySettingsPage'
-import { AppSidebar, Avatar, Button, Card, Drawer, Dropdown, Spin, ToastProvider, useToast } from '@acme/components'
-import { ChevronDown, ChevronRight, ChevronsUpDown, Globe2, Home, LogOut, Menu, Rss, Settings, UserRound } from 'lucide-react'
+import {
+  AcmeContentBoundary,
+  Avatar,
+  Button,
+  Card,
+  ConsoleShell,
+  Dropdown,
+  Spinner,
+  ToneBadge,
+  Tooltip,
+  useToast,
+  type ConsoleNavSection,
+} from '@acme/components'
+import {
+  CircleGauge,
+  Globe2,
+  Languages,
+  Library,
+  LogOut,
+  Moon,
+  Rss,
+  Settings,
+  ShieldCheck,
+  Sun,
+  UserRound,
+} from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { HashRouter, Link, Navigate, NavLink, Route, Routes, useParams } from 'react-router-dom'
+import { AccountSettingsPage } from './dashboard/AccountSettingsPage'
+import { AdminSettingsPage } from './dashboard/AdminSettingsPage'
+import { OverviewPage } from './dashboard/OverviewPage'
+import { accountApi, type AccountSettings } from './dashboard/account-api'
+import { applyAppearance } from './dashboard/theme'
+import { I18nProvider, useI18n, type LanguageMode } from './i18n/provider'
+import { ProxySettingsPage } from './proxies/ProxySettingsPage'
 import { ServerAuth } from './ServerAuth'
 import {
   logout,
@@ -11,17 +40,17 @@ import {
   verifyServerSession,
   type ServerUser,
 } from './server-api'
-import { SubscriptionPage } from './subscriptions/SubscriptionPage'
 import { CustomNodesPage } from './subscriptions/CustomNodesPage'
-import { OverviewPage } from './dashboard/OverviewPage'
-import { applyAppearance } from './dashboard/theme'
-import { ProfileSettingsModal } from './dashboard/ProfileSettingsModal'
-import { AdminSettingsPage } from './dashboard/AdminSettingsPage'
-import { GeneralSettingsPage } from './dashboard/GeneralSettingsPage'
-import { I18nProvider, useI18n } from './i18n/provider'
+import { SubscriptionPage } from './subscriptions/SubscriptionPage'
 
 export function App() {
-  return <I18nProvider><ToastProvider><AppContent /></ToastProvider></I18nProvider>
+  return (
+    <I18nProvider>
+      <AcmeContentBoundary>
+        <AppContent />
+      </AcmeContentBoundary>
+    </I18nProvider>
+  )
 }
 
 function AppContent() {
@@ -39,147 +68,235 @@ function AppContent() {
 
   useEffect(() => {
     let cancelled = false
-    void verifyServerSession().then((verified) => {
-      if (cancelled) return
-      setUser(verified)
-    }).catch((reason) => {
-      if (cancelled) return
-      if (reason instanceof ServerApiError && reason.status === 401) {
-        setUser(null)
-      } else {
-        setSessionError(reason instanceof Error ? reason.message : String(reason))
-      }
-    }).finally(() => {
-      if (!cancelled) setChecking(false)
-    })
+    void verifyServerSession()
+      .then((verified) => {
+        if (!cancelled) setUser(verified)
+      })
+      .catch((reason) => {
+        if (cancelled) return
+        if (reason instanceof ServerApiError && reason.status === 401) {
+          setUser(null)
+        } else {
+          setSessionError(reason instanceof Error ? reason.message : String(reason))
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setChecking(false)
+      })
     return () => { cancelled = true }
   }, [retry])
 
   if (checking) {
-    return <main aria-label={t('auth.checking')} className="grid min-h-screen place-items-center bg-[var(--background)]"><Spin size="large" /></main>
+    return (
+      <main aria-label={t('auth.checking')} className="grid min-h-screen place-items-center bg-[var(--background)]">
+        <Spinner className="size-6 text-[var(--accent)]" />
+      </main>
+    )
   }
 
   if (sessionError) {
-    return <main className="grid min-h-screen place-items-center p-4"><Card className="max-w-md space-y-3"><h1 className="text-lg font-semibold">{t('auth.serviceUnavailable')}</h1><p role="alert" className="text-sm text-red-600">{sessionError}</p><Button onClick={() => { setSessionError(''); setChecking(true); setRetry((value) => value + 1) }}>{t('common.retry')}</Button></Card></main>
+    return (
+      <main className="grid min-h-screen place-items-center bg-[var(--background)] p-4">
+        <Card className="max-w-md space-y-3">
+          <h1 className="text-lg font-semibold">{t('auth.serviceUnavailable')}</h1>
+          <p role="alert" className="text-sm text-red-600">{sessionError}</p>
+          <Button onClick={() => { setSessionError(''); setChecking(true); setRetry((value) => value + 1) }}>
+            {t('common.retry')}
+          </Button>
+        </Card>
+      </main>
+    )
   }
 
   if (!user) {
     return <ServerAuth onAuthenticated={setUser} />
   }
 
-  return <HashRouter><ServerShell user={user} onUserUpdated={setUser} onSignedOut={() => setUser(null)} /></HashRouter>
+  return (
+    <HashRouter>
+      <ServerShell user={user} onUserUpdated={setUser} onSignedOut={() => setUser(null)} />
+    </HashRouter>
+  )
 }
 
-function ServerShell({ user, onUserUpdated, onSignedOut }: { user: ServerUser; onUserUpdated: (user: ServerUser) => void; onSignedOut: () => void }) {
+function ServerShell({
+  user,
+  onUserUpdated,
+  onSignedOut,
+}: {
+  user: ServerUser
+  onUserUpdated: (user: ServerUser) => void
+  onSignedOut: () => void
+}) {
   const { t } = useI18n()
   const toast = useToast()
-  const location = useLocation()
-  const navigate = useNavigate()
-  const { value: profileOpen, show: showProfile, close: closeProfile, ...profileModal } = useModalState<true>()
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
-  const [openGroups, setOpenGroups] = useState(() => ({
-    proxy: location.pathname === '/' || location.pathname.startsWith('/subscriptions') || location.pathname === '/custom-nodes' || location.pathname === '/subscription-proxies',
-    settings: location.pathname === '/admin' || location.pathname.startsWith('/settings/'),
-  }))
   const isAdmin = user.role === 'admin' || user.role === 'superadmin'
-  const toggleGroup = (group: keyof typeof openGroups) => setOpenGroups((current) => ({ ...current, [group]: !current[group] }))
+  const settings = (user.settings as AccountSettings | null) ?? {}
+  const themeMode = settings.themeMode ?? 'auto'
+  const avatarKey = typeof settings.avatarKey === 'string' ? settings.avatarKey : null
+  const avatarUrl = avatarKey ? `/api/v1/avatars/${encodeURIComponent(avatarKey)}` : undefined
+
   const signOut = async () => {
     try {
       await logout()
       onSignedOut()
-    } catch (reason) { toast.error(t('nav.signOutFailed', { reason: reason instanceof Error ? reason.message : String(reason) })) }
+    } catch (reason) {
+      toast.error(t('nav.signOutFailed', { reason: reason instanceof Error ? reason.message : String(reason) }))
+    }
   }
-  const accountFooter = <ServerAccountMenu user={user} onProfile={() => showProfile(true)} onSignOut={() => void signOut()} />
-  const childIndent = <span className="inline-block w-7" aria-hidden="true" />
-  const sections = [
-    { items: [{ key: 'overview', label: t('nav.overview'), icon: <Home size={17} /> }] },
-    { items: [{ key: 'proxy-group', label: t('nav.proxy'), icon: <Globe2 size={17} />, extra: openGroups.proxy ? <ChevronDown size={14} /> : <ChevronRight size={14} /> }, ...(openGroups.proxy ? [{ key: 'subscriptions', label: t('nav.configSets'), icon: childIndent }, { key: 'custom-nodes', label: t('nav.customNodes'), icon: childIndent }, { key: 'subscription-proxies', label: t('proxies.title'), icon: childIndent }] : [])] },
-    { items: [{ key: 'settings-group', label: t('nav.settings'), icon: <Settings size={17} />, extra: openGroups.settings ? <ChevronDown size={14} /> : <ChevronRight size={14} /> }, ...(openGroups.settings ? [{ key: 'settings/general', label: t('nav.generalSettings'), icon: childIndent }, ...(isAdmin ? [{ key: 'admin', label: t('nav.admin'), icon: childIndent }] : [])] : [])] },
+
+  const updatePreference = (patch: Partial<Pick<AccountSettings, 'langMode' | 'themeMode'>>) => {
+    const nextSettings: Pick<AccountSettings, 'langMode' | 'themeMode' | 'accentColor'> = {
+      langMode: patch.langMode ?? settings.langMode ?? 'auto',
+      themeMode: patch.themeMode ?? settings.themeMode ?? 'auto',
+      accentColor: settings.accentColor ?? 'emerald',
+    }
+    onUserUpdated({ ...user, settings: { ...settings, ...nextSettings } })
+    void accountApi.update({ settings: nextSettings }).then(onUserUpdated).catch(() => undefined)
+  }
+
+  const cycleTheme = () => {
+    const next = themeMode === 'auto' ? 'light' : themeMode === 'light' ? 'dark' : 'auto'
+    updatePreference({ themeMode: next })
+  }
+
+  const languageItems: { key: LanguageMode; label: string }[] = [
+    { key: 'auto', label: t('account.auto') },
+    { key: 'zh-CN', label: '简体中文' },
+    { key: 'zh-TW', label: '繁體中文' },
+    { key: 'en-US', label: 'English' },
+    { key: 'ja-JP', label: '日本語' },
+    { key: 'de-DE', label: 'Deutsch' },
   ]
-  const select = (key: string) => {
-    if (key === 'proxy-group') toggleGroup('proxy')
-    else if (key === 'settings-group') toggleGroup('settings')
-    else { navigate(`/${key}`); setMobileMenuOpen(false) }
-  }
+
+  const sections: ConsoleNavSection[] = [
+    {
+      key: 'overview',
+      items: [{ path: '/overview', label: t('nav.overview'), icon: CircleGauge }],
+    },
+    {
+      key: 'subscriptions',
+      label: t('nav.proxy'),
+      items: [
+        { path: '/subscriptions', label: t('nav.configSets'), icon: Rss, end: false },
+        { path: '/custom-nodes', label: t('nav.customNodes'), icon: Library },
+        { path: '/subscription-proxies', label: t('proxies.title'), icon: Globe2 },
+      ],
+    },
+    {
+      key: 'system',
+      label: t('nav.settings'),
+      items: [
+        { path: '/settings', label: t('nav.accountSettings'), icon: Settings },
+        ...(isAdmin ? [{ path: '/admin', label: t('nav.admin'), icon: ShieldCheck }] : []),
+      ],
+    },
+  ]
 
   return (
-    <div className="flex min-h-screen bg-[var(--background)] text-[var(--text)]">
-      <aside className="hidden min-h-screen md:block">
-        <AppSidebar
-          width={256}
-          className="h-screen"
-          activeKey={location.pathname.slice(1) || 'overview'}
-          onSelect={select}
-          header={<Brand />}
-          sections={sections}
-          footer={accountFooter}
-        />
-      </aside>
-      <div className="min-w-0 flex-1">
-        <header className="border-b border-[var(--border)] bg-[var(--surface)] px-3 py-2 md:hidden">
-          <div className="flex items-center justify-between gap-2"><div className="flex items-center gap-1"><Button variant="text" size="small" icon={<Menu size={18} />} aria-label={t('nav.openMenu')} onClick={() => setMobileMenuOpen(true)} /><Brand /></div><div className="flex shrink-0 gap-1"><Button variant="text" size="small" icon={<UserRound size={15} />} aria-label={t('nav.profile')} onClick={() => showProfile(true)} /><Button variant="text" size="small" icon={<LogOut size={15} />} aria-label={t('nav.signOut')} onClick={() => void signOut()} /></div></div>
-        </header>
-        <Drawer open={mobileMenuOpen} title={t('nav.menu')} placement="left" width={280} onClose={() => setMobileMenuOpen(false)} className="md:hidden"><AppSidebar width={256} activeKey={location.pathname.slice(1) || 'overview'} onSelect={select} header={<Brand />} sections={sections} footer={accountFooter} /></Drawer>
-        <main className="w-full p-4 sm:p-6">
-          <Routes location={location}>
-            <Route path="/subscriptions" element={<SubscriptionPage />} />
-            <Route path="/subscriptions/:id" element={<SubscriptionDeepLink />} />
-            <Route path="/subscription-proxies" element={<ProxySettingsPage canManageRules={isAdmin} />} />
-            <Route path="/custom-nodes" element={<CustomNodesPage currentUserId={user.id} />} />
-            <Route path="/overview" element={<OverviewPage user={user} />} />
-            <Route path="/settings/general" element={<GeneralSettingsPage />} />
-            <Route path="/admin" element={isAdmin ? <AdminSettingsPage user={user} /> : <Navigate to="/subscriptions" replace />} />
-            <Route path="/" element={<Navigate to="/overview" replace />} />
-            <Route path="*" element={<Navigate to="/overview" replace />} />
-          </Routes>
-        </main>
-      </div>
-      {profileOpen ? <ProfileSettingsModal {...profileModal} user={user} onUpdated={onUserUpdated} onClose={closeProfile} /> : null}
-    </div>
-  )
-}
-
-function ServerAccountMenu({ user, onProfile, onSignOut }: { user: ServerUser; onProfile: () => void; onSignOut: () => void }) {
-  const { t } = useI18n()
-  const [open, setOpen] = useState(false)
-  const avatarKey = typeof user.settings?.avatarKey === 'string' ? user.settings.avatarKey : null
-  const avatarUrl = avatarKey ? `/api/v1/avatars/${encodeURIComponent(avatarKey)}` : undefined
-
-  return (
-    <Dropdown
-      trigger={['click']}
-      placement="topLeft"
-      open={open}
-      onOpenChange={setOpen}
-      dropdownRender={(menu) => <div className="w-60">{menu}</div>}
-      menu={{ items: [
-        { key: 'profile', label: t('nav.profile'), icon: <UserRound size={16} />, onClick: () => { setOpen(false); onProfile() } },
-        { key: 'sign-out', label: t('nav.signOut'), icon: <LogOut size={16} />, onClick: () => { setOpen(false); onSignOut() } },
-      ] }}
+    <ConsoleShell
+      storageKey="sempre.server.sidebar.collapsed"
+      brandIcon={<Rss size={18} />}
+      brandTitle="Sempre Server"
+      brandSubtitle={t('nav.brandSubtitle')}
+      sections={sections}
+      collapseLabel={t('nav.collapseSidebar')}
+      expandLabel={t('nav.expandSidebar')}
+      menuLabel={t('nav.openMenu')}
+      closeLabel={t('common.close')}
+      renderLink={(item, linkProps) => (
+        <NavLink
+          key={item.path}
+          to={item.path}
+          end={item.end ?? true}
+          aria-label={linkProps.ariaLabel}
+          title={linkProps.title}
+          onClick={linkProps.onClick}
+          className={({ isActive }) => linkProps.className(isActive)}
+        >
+          {linkProps.children}
+        </NavLink>
+      )}
+      sidebarFooter={(collapsed) =>
+        collapsed ? (
+          <div className="hidden place-items-center lg:grid">
+            <Tooltip placement="right" title={`${user.name} (${user.email})`}>
+              <Link to="/settings" aria-label={`${user.name} (${user.email})`} className="rounded-full">
+                <Avatar src={avatarUrl} alt={user.name} size={30}>{user.name.charAt(0).toUpperCase()}</Avatar>
+              </Link>
+            </Tooltip>
+          </div>
+        ) : (
+          <Link
+            to="/settings"
+            className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)]"
+            aria-label={`${user.name} (${user.email})`}
+          >
+            <Avatar src={avatarUrl} alt={user.name} size={30}>{user.name.charAt(0).toUpperCase()}</Avatar>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-xs font-medium text-[var(--text)]">{user.name}</span>
+              <span className="block truncate text-[11px] text-[var(--muted)]">{user.email}</span>
+            </span>
+          </Link>
+        )
+      }
+      headerStatus={
+        <>
+          <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
+          <span className="hidden truncate text-[var(--muted)] sm:inline">{user.email}</span>
+          {isAdmin ? (
+            <ToneBadge tone="info">
+              {user.role === 'superadmin' ? t('admin.roleSuper') : t('admin.roleAdmin')}
+            </ToneBadge>
+          ) : null}
+        </>
+      }
+      headerActions={
+        <>
+          <Dropdown
+            trigger={['click']}
+            placement="bottomRight"
+            menu={{
+              items: languageItems.map((item) => ({
+                key: item.key,
+                label: item.label,
+                onClick: () => updatePreference({ langMode: item.key }),
+              })),
+            }}
+          >
+            <Button size="icon" variant="ghost" title={t('account.language')} aria-label={t('account.language')}>
+              <Languages size={18} />
+            </Button>
+          </Dropdown>
+          <Button size="icon" variant="ghost" title={t('account.theme')} aria-label={t('account.theme')} onClick={cycleTheme}>
+            {themeMode === 'dark' ? <Moon size={18} /> : themeMode === 'light' ? <Sun size={18} /> : <CircleGauge size={18} />}
+          </Button>
+          <Link to="/settings" title={t('nav.profile')} aria-label={t('nav.profile')} className="inline-flex size-9 items-center justify-center rounded-md text-[var(--muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)]">
+            <UserRound size={18} />
+          </Link>
+          <Button size="icon" variant="ghost" title={t('nav.signOut')} aria-label={t('nav.signOut')} onClick={() => void signOut()}>
+            <LogOut size={18} />
+          </Button>
+        </>
+      }
     >
-      <Button variant="unstyled" className="w-full gap-2.5! rounded-lg px-2 py-2 text-left transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.06]" aria-label={`${user.name} (${user.email})`}>
-        <Avatar src={avatarUrl} alt={user.name} size={32}>{user.name.charAt(0).toUpperCase()}</Avatar>
-        <span className="min-w-0 flex-1 text-left"><span className="block truncate text-sm font-medium text-fg-primary">{user.name}</span><span className="block truncate text-xs text-fg-muted">{user.email}</span></span>
-        <ChevronsUpDown size={14} className="shrink-0 text-fg-muted" />
-      </Button>
-    </Dropdown>
+      <Routes>
+        <Route path="/overview" element={<OverviewPage user={user} />} />
+        <Route path="/subscriptions" element={<SubscriptionPage />} />
+        <Route path="/subscriptions/:id" element={<SubscriptionDeepLink />} />
+        <Route path="/custom-nodes" element={<CustomNodesPage currentUserId={user.id} />} />
+        <Route path="/subscription-proxies" element={<ProxySettingsPage canManageRules={isAdmin} />} />
+        <Route path="/settings" element={<AccountSettingsPage key={`${user.id}:${settings.langMode ?? ''}:${settings.themeMode ?? ''}:${settings.accentColor ?? ''}`} user={user} onUpdated={onUserUpdated} />} />
+        <Route path="/settings/general" element={<Navigate to="/settings" replace />} />
+        <Route path="/admin" element={isAdmin ? <AdminSettingsPage user={user} /> : <Navigate to="/subscriptions" replace />} />
+        <Route path="/" element={<Navigate to="/overview" replace />} />
+        <Route path="*" element={<Navigate to="/overview" replace />} />
+      </Routes>
+    </ConsoleShell>
   )
 }
 
 function SubscriptionDeepLink() {
   const { id } = useParams()
   return <SubscriptionPage initialEditId={id} />
-}
-
-function Brand() {
-  const { t } = useI18n()
-  return (
-    <div className="flex min-w-0 items-center gap-2.5">
-      <div className="grid size-8 shrink-0 place-items-center rounded-xl bg-[var(--accent-subtle)] text-[var(--accent)]"><Rss size={17} /></div>
-      <div className="min-w-0">
-        <strong className="block truncate text-sm">Sempre Server</strong>
-        <span className="block truncate text-[10px] text-[var(--muted)]">{t('nav.brandSubtitle')}</span>
-      </div>
-    </div>
-  )
 }

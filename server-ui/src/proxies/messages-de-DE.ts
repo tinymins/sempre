@@ -1,5 +1,5 @@
 export default {
-  "proxies.title": "Proxy-Einstellungen",
+  "proxies.title": "Ausgang & Weiterleitung",
   "proxies.nodesTab": "Proxy-Knoten",
   "proxies.rulesTab": "Proxy-Regeln",
   "proxies.description": "Proxy-Verbindungen für Abonnementabrufe und Ressourcenweiterleitung verwalten.",

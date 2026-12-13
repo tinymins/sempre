@@ -1,5 +1,5 @@
 export default {
-  "proxies.title": "Proxy settings",
+  "proxies.title": "Outbound & Relay",
   "proxies.nodesTab": "Proxy nodes",
   "proxies.rulesTab": "Proxy rules",
   "proxies.description": "Manage proxy connections for subscription fetching and resource relay requests.",

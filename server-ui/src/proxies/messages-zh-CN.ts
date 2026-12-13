@@ -1,5 +1,5 @@
 export default {
-  "proxies.title": "代理设置",
+  "proxies.title": "出站与中转",
   "proxies.nodesTab": "代理节点",
   "proxies.rulesTab": "代理规则",
   "proxies.description": "管理用于订阅获取和资源中转的代理连接。",
