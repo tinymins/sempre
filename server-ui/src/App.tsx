@@ -41,7 +41,7 @@ import {
   type ServerUser,
 } from './server-api'
 import { CustomNodesPage } from './subscriptions/CustomNodesPage'
-import { SubscriptionPage } from './subscriptions/SubscriptionPage'
+import { SubscriptionPage, SubscriptionWorkspacePage } from './subscriptions/SubscriptionPage'
 
 export function App() {
   return (
@@ -283,6 +283,7 @@ function ServerShell({
       <Routes>
         <Route path="/overview" element={<OverviewPage user={user} />} />
         <Route path="/subscriptions" element={<SubscriptionPage />} />
+        <Route path="/subscriptions/new" element={<SubscriptionWorkspacePage id={null} />} />
         <Route path="/subscriptions/:id" element={<SubscriptionDeepLink />} />
         <Route path="/custom-nodes" element={<CustomNodesPage currentUserId={user.id} />} />
         <Route path="/subscription-proxies" element={<ProxySettingsPage canManageRules={isAdmin} />} />
@@ -298,5 +299,5 @@ function ServerShell({
 
 function SubscriptionDeepLink() {
   const { id } = useParams()
-  return <SubscriptionPage initialEditId={id} />
+  return <SubscriptionWorkspacePage id={id ?? null} />
 }
