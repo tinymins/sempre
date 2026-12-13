@@ -14,7 +14,10 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tower::ServiceExt as _;
-use tower_http::services::ServeFile;
+use tower_http::{
+    compression::{Compression, CompressionLevel},
+    services::ServeFile,
+};
 
 use crate::api::AppState;
 
@@ -391,7 +394,8 @@ pub(crate) async fn static_file(
         request.headers_mut().remove(header::IF_MODIFIED_SINCE);
         request.headers_mut().remove(header::IF_NONE_MATCH);
     }
-    let mut response = match ServeFile::new(target).oneshot(request).await {
+    let file = Compression::new(ServeFile::new(target)).quality(CompressionLevel::Precise(4));
+    let mut response = match file.oneshot(request).await {
         Ok(response) => response.map(Body::new),
         Err(error) => return internal(error.to_string()),
     };

@@ -43,6 +43,7 @@ use axum::{
 };
 use sqlx::PgPool;
 use tower_http::{
+    compression::{Compression, CompressionLevel},
     request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
@@ -156,9 +157,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             MakeRequestUuid,
         ))
         .layer(TraceLayer::new_for_http())
-        .fallback_service(
-            ServeDir::new(&web_root).fallback(ServeFile::new(web_root.join("index.html"))),
-        )
+        .fallback_service(web_ui(&web_root))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind(address).await?;
     info!(%address, "Sempre multi-user server listening");
@@ -170,6 +169,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await;
     result?;
     Ok(())
+}
+
+fn web_ui(root: &std::path::Path) -> Compression<ServeDir<ServeFile>> {
+    let files = ServeDir::new(root).fallback(ServeFile::new(root.join("index.html")));
+    Compression::new(files).quality(CompressionLevel::Precise(4))
 }
 
 async fn targets() -> axum::Json<Vec<sempre_converter::Target>> {
