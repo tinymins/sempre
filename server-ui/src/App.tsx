@@ -1,7 +1,7 @@
 import { useModalState } from './use-modal-state'
 import { ProxySettingsPage } from './proxies/ProxySettingsPage'
 import { AppSidebar, Avatar, Button, Card, Drawer, Dropdown, Spin, ToastProvider, useToast } from '@acme/components'
-import { ChevronDown, ChevronRight, ChevronsUpDown, Globe2, Home, LogOut, Menu, Rss, Settings, UserRound, Wrench } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronsUpDown, Globe2, Home, LogOut, Menu, Rss, Settings, UserRound } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ServerAuth } from './ServerAuth'
@@ -14,7 +14,6 @@ import {
 import { SubscriptionPage } from './subscriptions/SubscriptionPage'
 import { CustomNodesPage } from './subscriptions/CustomNodesPage'
 import { OverviewPage } from './dashboard/OverviewPage'
-import { NetworkToolsPage } from './dashboard/NetworkToolsPage'
 import { applyAppearance } from './dashboard/theme'
 import { ProfileSettingsModal } from './dashboard/ProfileSettingsModal'
 import { AdminSettingsPage } from './dashboard/AdminSettingsPage'
@@ -80,7 +79,6 @@ function ServerShell({ user, onUserUpdated, onSignedOut }: { user: ServerUser; o
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [openGroups, setOpenGroups] = useState(() => ({
     proxy: location.pathname === '/' || location.pathname.startsWith('/subscriptions') || location.pathname === '/custom-nodes' || location.pathname === '/subscription-proxies',
-    tools: location.pathname === '/network',
     settings: location.pathname === '/admin' || location.pathname.startsWith('/settings/'),
   }))
   const isAdmin = user.role === 'admin' || user.role === 'superadmin'
@@ -96,12 +94,10 @@ function ServerShell({ user, onUserUpdated, onSignedOut }: { user: ServerUser; o
   const sections = [
     { items: [{ key: 'overview', label: t('nav.overview'), icon: <Home size={17} /> }] },
     { items: [{ key: 'proxy-group', label: t('nav.proxy'), icon: <Globe2 size={17} />, extra: openGroups.proxy ? <ChevronDown size={14} /> : <ChevronRight size={14} /> }, ...(openGroups.proxy ? [{ key: 'subscriptions', label: t('nav.configSets'), icon: childIndent }, { key: 'custom-nodes', label: t('nav.customNodes'), icon: childIndent }, { key: 'subscription-proxies', label: t('proxies.title'), icon: childIndent }] : [])] },
-    { items: [{ key: 'tools-group', label: t('nav.tools'), icon: <Wrench size={17} />, extra: openGroups.tools ? <ChevronDown size={14} /> : <ChevronRight size={14} /> }, ...(openGroups.tools ? [{ key: 'network', label: t('nav.networkTools'), icon: childIndent }] : [])] },
     { items: [{ key: 'settings-group', label: t('nav.settings'), icon: <Settings size={17} />, extra: openGroups.settings ? <ChevronDown size={14} /> : <ChevronRight size={14} /> }, ...(openGroups.settings ? [{ key: 'settings/general', label: t('nav.generalSettings'), icon: childIndent }, ...(isAdmin ? [{ key: 'admin', label: t('nav.admin'), icon: childIndent }] : [])] : [])] },
   ]
   const select = (key: string) => {
     if (key === 'proxy-group') toggleGroup('proxy')
-    else if (key === 'tools-group') toggleGroup('tools')
     else if (key === 'settings-group') toggleGroup('settings')
     else { navigate(`/${key}`); setMobileMenuOpen(false) }
   }
@@ -131,7 +127,6 @@ function ServerShell({ user, onUserUpdated, onSignedOut }: { user: ServerUser; o
             <Route path="/subscription-proxies" element={<ProxySettingsPage canManageRules={isAdmin} />} />
             <Route path="/custom-nodes" element={<CustomNodesPage currentUserId={user.id} />} />
             <Route path="/overview" element={<OverviewPage user={user} />} />
-            <Route path="/network" element={<NetworkToolsPage />} />
             <Route path="/settings/general" element={<GeneralSettingsPage />} />
             <Route path="/admin" element={isAdmin ? <AdminSettingsPage user={user} /> : <Navigate to="/subscriptions" replace />} />
             <Route path="/" element={<Navigate to="/overview" replace />} />

@@ -9,7 +9,6 @@ mod error;
 mod export_target;
 mod fetch;
 mod maintenance;
-mod network_api;
 mod nodes_api;
 mod overview_api;
 mod proxy_crypto;
@@ -133,7 +132,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .merge(admin_api::router())
         .merge(relay_egress::router())
         .merge(overview_api::router())
-        .merge(network_api::router())
         .merge(auth::protected_router())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
