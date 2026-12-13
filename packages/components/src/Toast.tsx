@@ -211,7 +211,7 @@ function ToastItem({
       aria-live={toast.type === "error" || toast.type === "warning" ? "assertive" : "polite"}
       aria-atomic="true"
       className={cn(
-        "acme-toast-item pointer-events-auto flex items-center gap-2 max-w-[min(90vw,560px)] rounded-lg bg-white/95 dark:bg-[rgba(15,15,25,0.95)] backdrop-blur-xl border border-black/[0.1] dark:border-white/[0.16] shadow-lg px-4 py-3 text-sm text-[var(--text-primary)]",
+        "acme-toast-item pointer-events-auto flex items-center gap-2 max-w-[min(90vw,560px)] rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm text-[var(--text)] shadow-lg",
       )}
     >
       <span aria-hidden="true">{iconMap[toast.type]}</span>

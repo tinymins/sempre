@@ -190,8 +190,7 @@ export function Drawer({
       <div
         ref={panelRef}
         className={cn(
-          "absolute shadow-2xl flex flex-col",
-          "bg-white/85 dark:bg-[rgba(15,15,25,0.85)] backdrop-blur-xl border-black/[0.06] dark:border-white/[0.08]",
+          "absolute flex flex-col bg-[var(--surface)] text-[var(--text)] border-[var(--border)] shadow-2xl",
           positionClass,
           className,
         )}
@@ -203,7 +202,7 @@ export function Drawer({
         {/* Header */}
         {(title || closable) && (
           <div
-            className="flex items-center justify-between px-6 py-4 border-b border-black/[0.06] dark:border-white/[0.08] shrink-0"
+            className="flex items-center justify-between px-6 py-4 border-b border-[var(--border)] shrink-0"
             style={styles?.header}
           >
             <h3 className="text-base font-semibold text-[var(--text-primary)] m-0">
@@ -237,7 +236,7 @@ export function Drawer({
         </div>
         {/* Footer */}
         {footer ? (
-          <div className="px-6 py-4 border-t border-black/[0.06] dark:border-white/[0.08] shrink-0">
+          <div className="px-6 py-4 border-t border-[var(--border)] shrink-0">
             {footer}
           </div>
         ) : null}

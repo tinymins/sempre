@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pencil, Plus, Trash2, Zap } from 'lucide-react'
+import { ListFilter, Network, Pencil, Plus, Trash2, Zap } from 'lucide-react'
 import { Checkbox, Modal, Popconfirm, Select, Table, Tabs, Tag, TextArea, useToast, type TableColumn } from '@acme/components'
 import { defaultManualProxyContent } from '@acme/subscription-editor'
-import { Button, Card, Field, Input, PageTitle } from '../components/ui'
+import { Button, Field, Input, PageTitle } from '../components/ui'
 import { ManualProxyFields } from '../features/proxy-settings/ManualProxyFields'
 import { ProxyRulesPanel } from '../features/proxy-settings/ProxyRulesPanel'
 import { fetchProxiesKey, useFetchProxies, type FetchProxyInput, type FetchProxySummary } from '../features/proxy-settings/useFetchProxies'
@@ -59,8 +59,8 @@ export function ProxySettings() {
       <Button onClick={() => setEditing({ id: null, input: EMPTY })}><Plus size={16} />{label('新增代理', 'Add proxy')}</Button>
     </PageTitle>
     <Tabs destroyInactiveTabPane activeKey={tab} onChange={setTab} items={[
-      { key: 'nodes', label: label('代理节点', 'Proxy nodes'), children: <Card className="!p-0"><Table<FetchProxySummary> size="small" rowKey="id" loading={proxies.isLoading} dataSource={proxies.data?.items ?? []} columns={columns} pagination={false} scroll={{ x: 680 }} /></Card> },
-      { key: 'rules', label: label('代理规则', 'Proxy rules'), children: <ProxyRulesPanel proxies={proxies.data?.items ?? []} /> },
+      { key: 'nodes', label: label('代理节点', 'Proxy nodes'), icon: <Network size={16} />, children: <Table<FetchProxySummary> size="small" rowKey="id" loading={proxies.isLoading} dataSource={proxies.data?.items ?? []} columns={columns} pagination={false} scroll={{ x: 680 }} /> },
+      { key: 'rules', label: label('代理规则', 'Proxy rules'), icon: <ListFilter size={16} />, children: <ProxyRulesPanel proxies={proxies.data?.items ?? []} /> },
     ]} />
     {editing ? <ProxyEditor key={editing.id ?? 'new'} id={editing.id} initial={editing.input} label={label} onClose={() => setEditing(null)} onSaved={refresh} /> : null}
   </div>

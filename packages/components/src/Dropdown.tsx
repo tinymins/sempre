@@ -20,7 +20,6 @@ import {
   type ReactNode,
   useState,
 } from "react";
-import { FloatingVibrancy } from "./FloatingVibrancy";
 import { cn } from "./utils";
 
 export interface DropdownMenuItem {
@@ -104,8 +103,8 @@ function MenuList({
             className={cn(
               "flex w-full items-center gap-2 px-3 py-1.5 text-sm text-left transition-colors cursor-pointer",
               item.danger
-                ? "text-red-500 hover:bg-red-50 dark:hover:bg-red-900/40"
-                : "text-[var(--text-primary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]",
+                ? "text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                : "text-[var(--text)] hover:bg-[var(--surface-hover)]",
               item.disabled && "opacity-50 !cursor-not-allowed",
             )}
             onClick={() => {
@@ -216,19 +215,9 @@ export function Dropdown({
             {...getFloatingProps()}
           >
             <div
-              style={{
-                ...transitionStyles,
-                backdropFilter: "blur(var(--window-blur, 24px))",
-                WebkitBackdropFilter: "blur(var(--window-blur, 24px))",
-                borderRadius: "var(--window-radius, 10px)",
-              }}
-              className={cn(
-                "border shadow-lg ring-1 select-none overflow-hidden",
-                "bg-[rgba(255,255,255,calc(var(--window-opacity,85)/100))] border-black/[0.06] ring-black/5",
-                "dark:bg-[rgba(15,15,25,calc(var(--window-opacity,85)/100))] dark:border-white/[0.08] dark:shadow-black/40 dark:ring-white/5",
-              )}
+              style={transitionStyles}
+              className="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-lg select-none"
             >
-              <FloatingVibrancy />
               <div className="relative">
                 {dropdownRender ? dropdownRender(menuContent) : menuContent}
               </div>

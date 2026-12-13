@@ -1,19 +1,20 @@
 import { type ReactNode } from "react";
-import { cn } from "./utils";
-
 import type { TabItem } from "./Tabs";
+import { cn } from "./utils";
 
 export function TabPanels({
   items,
   activeKey,
   destroyInactiveTabPane,
+  className,
 }: {
   items: TabItem[];
   activeKey: string;
   destroyInactiveTabPane: boolean;
+  className?: string;
 }) {
   return (
-    <>
+    <div className={className}>
       {items.map((item) => {
         const isActive = activeKey === item.key;
         if (destroyInactiveTabPane && !isActive) return null;
@@ -27,11 +28,11 @@ export function TabPanels({
           </div>
         );
       })}
-    </>
+    </div>
   );
 }
 
-// ── Line / Card Tabs (original) ──
+// ── Line / Card Tabs ──
 
 export function LineTabs({
   items,
@@ -57,64 +58,64 @@ export function LineTabs({
   className?: string;
 }) {
   const sizeClass = {
-    small: "text-xs px-2 py-1",
-    middle: "text-sm px-3 py-2",
-    large: "text-base px-4 py-2.5",
+    small: "h-9 px-2.5 text-xs",
+    middle: "h-11 px-3 text-sm",
+    large: "h-12 px-4 text-base",
   }[size];
 
   return (
     <div className={className}>
-      <div className="flex items-center border-b border-black/[0.06] dark:border-white/[0.08] select-none">
+      <div className="flex items-center border-b border-[var(--border)] select-none">
         <div
           className={cn(
-            "flex min-w-0 gap-0 flex-1 overflow-x-auto",
+            "flex min-w-0 flex-1 gap-1 overflow-x-auto",
             centered && "justify-center",
           )}
         >
-          {items.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              disabled={item.disabled}
-              className={cn(
-                "relative shrink-0 whitespace-nowrap transition-colors font-medium cursor-pointer",
-                sizeClass,
-                type === "card" &&
-                  "border border-b-0 border-black/[0.06] dark:border-white/[0.08] rounded-t -mb-px",
-                activeKey === item.key
-                  ? type === "card"
-                    ? "bg-white/70 dark:bg-white/[0.03] text-[var(--accent)] border-b-transparent"
-                    : "text-[var(--accent)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
-                type === "card" &&
-                  activeKey !== item.key &&
-                  "bg-black/[0.02] dark:bg-white/[0.03]",
-                item.disabled && "opacity-50 !cursor-not-allowed",
-              )}
-              onClick={() => !item.disabled && handleChange(item.key)}
-            >
-              <span className="flex items-center gap-1.5 [&>svg]:w-[1em] [&>svg]:h-[1em]">
-                {item.icon}
-                {item.label}
-              </span>
-              {type === "line" && (
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-[var(--accent)] rounded-t transition-opacity motion-reduce:transition-none",
-                    activeKey === item.key ? "opacity-100" : "opacity-0",
-                  )}
-                />
-              )}
-            </button>
-          ))}
+          {items.map((item) => {
+            const active = activeKey === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                disabled={item.disabled}
+                className={cn(
+                  "flex shrink-0 items-center gap-2 whitespace-nowrap font-medium cursor-pointer",
+                  sizeClass,
+                  type === "card"
+                    ? cn(
+                        "rounded-t-md border border-b-0 border-[var(--border)] -mb-px",
+                        active
+                          ? "bg-[var(--surface)] text-[var(--accent-text)]"
+                          : "bg-[var(--background)] text-[var(--muted)] hover:text-[var(--text)]",
+                      )
+                    : cn(
+                        "border-b-2",
+                        active
+                          ? "border-[var(--accent)] text-[var(--accent-text)]"
+                          : "border-transparent text-[var(--muted)] hover:text-[var(--text)]",
+                      ),
+                  item.disabled && "opacity-50 !cursor-not-allowed",
+                )}
+                onClick={() => !item.disabled && handleChange(item.key)}
+              >
+                {item.icon ? (
+                  <span className="inline-flex shrink-0 items-center [&>svg]:size-4">
+                    {item.icon}
+                  </span>
+                ) : null}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
         </div>
         {tabBarExtraContent ? (
-          <div className="shrink-0 ml-auto pl-2">{tabBarExtraContent}</div>
+          <div className="ml-auto shrink-0 pl-2">{tabBarExtraContent}</div>
         ) : null}
       </div>
       {hasChildren && (
         <TabPanels
+          className="pt-5"
           items={items}
           activeKey={activeKey}
           destroyInactiveTabPane={destroyInactiveTabPane}
@@ -148,43 +149,44 @@ export function PillTabs({
   className?: string;
 }) {
   const sizeClass = {
-    small: "px-3 py-1 text-xs",
-    middle: "px-4 py-1.5 text-sm",
-    large: "px-5 py-2 text-base",
+    small: "h-7 px-2.5 text-xs",
+    middle: "h-8 px-3 text-sm",
+    large: "h-9 px-4 text-base",
   }[size];
 
   return (
     <div className={className}>
-      <div
-        className={cn("flex gap-2 select-none", centered && "justify-center")}
-      >
+      <div className={cn("flex flex-wrap items-center gap-1 select-none", centered && "justify-center")}>
         {items.map((item) => (
           <button
             key={item.key}
             type="button"
             disabled={item.disabled}
             className={cn(
-              "rounded-full font-medium transition-colors cursor-pointer",
+              "inline-flex shrink-0 items-center gap-1.5 rounded-md font-medium cursor-pointer",
               sizeClass,
               activeKey === item.key
-                ? "bg-[var(--accent)] text-white"
-                : "bg-[var(--fill-tertiary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                ? "bg-[var(--accent-subtle)] text-[var(--accent-text)]"
+                : "text-[var(--muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]",
               item.disabled && "opacity-50 !cursor-not-allowed",
             )}
             onClick={() => !item.disabled && handleChange(item.key)}
           >
-            <span className="flex items-center gap-1.5 [&>svg]:w-[1em] [&>svg]:h-[1em]">
-              {item.icon}
-              {item.label}
-            </span>
+            {item.icon ? (
+              <span className="inline-flex shrink-0 items-center [&>svg]:size-3.5">
+                {item.icon}
+              </span>
+            ) : null}
+            <span>{item.label}</span>
           </button>
         ))}
         {tabBarExtraContent ? (
-          <div className="shrink-0 ml-auto">{tabBarExtraContent}</div>
+          <div className="ml-auto shrink-0">{tabBarExtraContent}</div>
         ) : null}
       </div>
       {hasChildren && (
         <TabPanels
+          className="pt-4"
           items={items}
           activeKey={activeKey}
           destroyInactiveTabPane={destroyInactiveTabPane}
@@ -214,25 +216,25 @@ export function SegmentTabs({
   className?: string;
 }) {
   const sizeClass = {
-    small: "px-1.5 py-1 text-xs",
-    middle: "px-2 py-1.5 text-xs",
+    small: "px-2 py-1 text-xs",
+    middle: "px-2.5 py-1.5 text-xs",
     large: "px-3 py-2 text-sm",
   }[size];
 
   return (
     <div className={className}>
-      <div className="flex gap-0.5 rounded-lg bg-fill-tertiary p-0.5 dark:bg-white/[0.06] select-none">
+      <div className="flex gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1 select-none">
         {items.map((item) => (
           <button
             key={item.key}
             type="button"
             disabled={item.disabled}
             className={cn(
-              "flex flex-1 min-w-0 items-center justify-center gap-2 rounded-md font-medium transition-all cursor-pointer",
+              "flex min-w-0 flex-1 items-center justify-center gap-2 rounded-md font-medium cursor-pointer",
               sizeClass,
               activeKey === item.key
-                ? "bg-white text-fg-primary shadow-sm dark:bg-white/[0.1]"
-                : "text-fg-muted hover:text-fg-secondary",
+                ? "bg-[var(--surface)] text-[var(--text)] shadow-xs"
+                : "text-[var(--muted)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--text)]",
               item.disabled && "opacity-50 !cursor-not-allowed",
             )}
             onClick={() => !item.disabled && handleChange(item.key)}
@@ -244,6 +246,7 @@ export function SegmentTabs({
       </div>
       {hasChildren && (
         <TabPanels
+          className="pt-4"
           items={items}
           activeKey={activeKey}
           destroyInactiveTabPane={destroyInactiveTabPane}
@@ -289,10 +292,9 @@ export function LeftTabs({
       className={cn("grid h-full overflow-hidden", className)}
       style={{ gridTemplateColumns: "188px 1fr" }}
     >
-      {/* Left: nav sidebar */}
-      <div className="border-r border-[var(--border-base)] bg-[var(--sidebar-bg)] flex flex-col overflow-hidden select-none">
+      <div className="flex flex-col overflow-hidden border-r border-[var(--border)] bg-[var(--sidebar)] select-none">
         {tabBarHeader}
-        <div className="px-2 pt-3 overflow-y-auto flex-1">
+        <div className="flex-1 overflow-y-auto px-2 pt-3">
           {items.map((item) => (
             <button
               key={item.key}
@@ -300,11 +302,11 @@ export function LeftTabs({
               disabled={item.disabled}
               onClick={() => !item.disabled && handleChange(item.key)}
               className={cn(
-                "w-full flex items-center gap-2.5 rounded-lg mb-0.5 text-left transition-colors cursor-pointer",
+                "mb-0.5 flex w-full items-center gap-2.5 rounded-md text-left font-medium cursor-pointer",
                 sizeClass,
                 activeKey === item.key
-                  ? "bg-[var(--accent-subtle)] text-[var(--accent)] font-semibold hover:bg-[var(--accent-subtle-hover)]"
-                  : "text-fg-secondary hover:bg-black/[0.08] dark:hover:bg-white/[0.08]",
+                  ? "bg-[var(--accent-subtle)] text-[var(--accent-text)]"
+                  : "text-[var(--muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]",
                 item.disabled && "opacity-50 !cursor-not-allowed",
               )}
             >
@@ -315,9 +317,8 @@ export function LeftTabs({
           {tabBarExtraContent}
         </div>
       </div>
-      {/* Right: content */}
       {hasChildren && (
-        <div className="flex flex-col min-h-0">
+        <div className="flex min-h-0 flex-col">
           <div
             className={cn("flex-1 overflow-y-auto px-6 py-5", contentClassName)}
             style={{ scrollbarWidth: "thin" }}

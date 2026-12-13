@@ -69,7 +69,7 @@ const BaseCheckbox = forwardRef<HTMLInputElement, CheckboxProps>(
               "flex items-center justify-center h-4 w-4 rounded border transition-colors",
               isChecked || indeterminate
                 ? "bg-[var(--accent)] border-[var(--accent)] text-white"
-                : "border-black/20 dark:border-white/25 bg-[var(--bg-elevated)]",
+                : "border-[var(--border)] bg-[var(--surface)]",
               !disabled &&
                 "peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--accent)] peer-focus-visible:ring-offset-1",
             )}
@@ -154,7 +154,7 @@ function CheckboxGroup({
                 "flex items-center justify-center h-4 w-4 rounded border transition-colors",
                 value.includes(opt.value)
                   ? "bg-[var(--accent)] border-[var(--accent)] text-white"
-                  : "border-black/20 dark:border-white/25 bg-[var(--bg-elevated)]",
+                  : "border-[var(--border)] bg-[var(--surface)]",
                 !(disabled || opt.disabled) &&
                   "peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--accent)] peer-focus-visible:ring-offset-1",
               )}

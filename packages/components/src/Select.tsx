@@ -20,7 +20,6 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { FloatingVibrancy } from "./FloatingVibrancy";
 import { cn } from "./utils";
 import { labelTitle, selectSizeMap, useSelectOptions, useVirtualActiveScroll } from "./Select.helpers";
 import type { SelectOption, SelectProps } from "./Select.types";
@@ -291,14 +290,14 @@ export function Select({
         aria-label={ariaLabel}
         {...getReferenceProps()}
       >
-        {addonBefore != null && <span className="self-stretch flex shrink-0 items-center whitespace-nowrap rounded-l-md border-r border-black/[0.08] bg-black/[0.03] px-2.5 text-[var(--text-muted)] dark:border-white/[0.1] dark:bg-white/[0.05]">{addonBefore}</span>}
+        {addonBefore != null && <span className="self-stretch flex shrink-0 items-center whitespace-nowrap rounded-l-md border-r border-[var(--border)] bg-[var(--background)] px-2.5 text-[var(--muted)]">{addonBefore}</span>}
         <div className={cn("flex-1 flex items-center gap-1 overflow-hidden min-w-0", addonBefore != null && "pl-1")}>
           {isMultiple ? (
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
               {selectedValues.map((v) => (
                 <span
                   key={String(v)}
-                  className="inline-flex items-center gap-0.5 bg-black/[0.04] dark:bg-white/[0.08] text-xs rounded px-1.5 py-0.5"
+                  className="inline-flex items-center gap-0.5 bg-[var(--surface-hover)] text-xs rounded px-1.5 py-0.5"
                 >
                   {getTagLabel(v)}
                   {!disabled && (
@@ -396,22 +395,16 @@ export function Select({
         <FloatingPortal>
           <div
             ref={refs.setFloating}
-            style={{
-              ...floatingStyles,
-              backdropFilter: "blur(var(--window-blur, 24px))",
-              WebkitBackdropFilter: "blur(var(--window-blur, 24px))",
-              borderRadius: "var(--window-radius, 8px)",
-            }}
+            style={floatingStyles}
             className={cn(
-              "z-[9999] bg-[rgba(255,255,255,calc(var(--window-opacity,85)/100))] dark:bg-[rgba(15,15,25,calc(var(--window-opacity,85)/100))] border border-black/[0.06] dark:border-white/[0.08] shadow-lg overflow-hidden",
+              "z-[9999] rounded-lg bg-[var(--surface)] border border-[var(--border)] shadow-lg overflow-hidden",
               popupClassName,
             )}
             {...getFloatingProps()}
           >
-            <FloatingVibrancy />
             {showSearch && !isMultiple ? (
-              <div className="relative p-2 border-b border-black/[0.06] dark:border-white/[0.08]">
-                <div className="flex items-center gap-1.5 px-2 py-1 bg-black/[0.03] dark:bg-white/[0.04] rounded">
+              <div className="relative p-2 border-b border-[var(--border)]">
+                <div className="flex items-center gap-1.5 px-2 py-1 bg-[var(--background)] border border-[var(--border)] rounded">
                   <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                   <input
                     ref={inputRef}
@@ -459,11 +452,11 @@ export function Select({
                       className={cn(
                         "flex items-center gap-2 px-3 py-1.5 text-sm cursor-pointer transition-colors",
                         selected
-                          ? "text-[var(--accent)] bg-[var(--accent-subtle)]"
-                          : "text-[var(--text-primary)]",
+                          ? "text-[var(--accent-text)] bg-[var(--accent-subtle)] font-medium"
+                          : "text-[var(--text)] hover:bg-[var(--surface-hover)]",
                         !selected &&
                           activeIndex === i &&
-                          "bg-black/[0.04] dark:bg-white/[0.06]",
+                          "bg-[var(--surface-hover)]",
                         opt.disabled && "opacity-50 cursor-not-allowed",
                       )}
                       {...getItemProps({

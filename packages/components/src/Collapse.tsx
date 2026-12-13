@@ -76,7 +76,7 @@ export function Collapse({
       className={cn(
         bordered &&
           !ghost &&
-          "border border-black/[0.06] dark:border-white/[0.08] rounded-lg overflow-hidden",
+          "border border-[var(--border)] bg-[var(--surface)] rounded-lg overflow-hidden",
         className,
       )}
     >
@@ -88,7 +88,7 @@ export function Collapse({
             className={cn(
               i > 0 &&
                 bordered &&
-                "border-t border-black/[0.06] dark:border-white/[0.08]",
+                "border-t border-[var(--border)]",
             )}
           >
             <button
@@ -97,8 +97,8 @@ export function Collapse({
                 "flex w-full items-center gap-2 cursor-pointer transition-colors",
                 padClass,
                 ghost
-                  ? "hover:bg-black/[0.03] dark:hover:bg-white/[0.04]"
-                  : "bg-black/[0.02] dark:bg-white/[0.03] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]",
+                  ? "hover:bg-[var(--surface-hover)]"
+                  : "bg-[var(--background)] hover:bg-[var(--surface-hover)]",
               )}
               onClick={() => toggle(item.key)}
             >

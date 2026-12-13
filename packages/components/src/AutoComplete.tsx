@@ -214,7 +214,7 @@ export const AutoComplete = forwardRef<HTMLDivElement, AutoCompleteProps>(
       ? status === "error"
         ? "border-red-500 focus-within:border-red-500 focus-within:ring-1 focus-within:ring-red-500/30"
         : "border-amber-500 focus-within:border-amber-500 focus-within:ring-1 focus-within:ring-amber-500/30"
-      : "border-black/[0.08] dark:border-white/[0.1] focus-within:border-[var(--accent)] focus-within:ring-1 focus-within:ring-[var(--accent)]";
+      : "border-[var(--border)] bg-[var(--surface)] focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-subtle-hover)]";
 
     return (
       <div
@@ -230,7 +230,7 @@ export const AutoComplete = forwardRef<HTMLDivElement, AutoCompleteProps>(
             wrapperSizeClass,
             borderClass,
             disabled &&
-              "opacity-50 cursor-not-allowed bg-black/[0.03] dark:bg-white/[0.02]",
+              "opacity-50 cursor-not-allowed bg-[var(--surface-hover)]",
           )}
         >
           <input
@@ -287,7 +287,7 @@ export const AutoComplete = forwardRef<HTMLDivElement, AutoCompleteProps>(
               ref={refs.setFloating}
               style={floatingStyles}
               {...getFloatingProps()}
-              className="z-[9999] bg-white/90 dark:bg-[rgba(15,15,25,0.9)] backdrop-blur-xl border border-black/[0.06] dark:border-white/[0.08] rounded-md shadow-lg py-1 max-h-64 overflow-auto"
+              className="z-[9999] rounded-lg border border-[var(--border)] bg-[var(--surface)] py-1 shadow-lg max-h-64 overflow-auto"
             >
               {filtered.map((opt, i) => (
                 <div
@@ -297,8 +297,8 @@ export const AutoComplete = forwardRef<HTMLDivElement, AutoCompleteProps>(
                   className={cn(
                     "px-3 py-1.5 text-sm cursor-pointer select-none transition-colors",
                     i === activeIdx
-                      ? "bg-black/[0.04] dark:bg-white/[0.06] text-[var(--text-primary)]"
-                      : "text-[var(--text-primary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]",
+                      ? "bg-[var(--surface-hover)] text-[var(--text)]"
+                      : "text-[var(--text)] hover:bg-[var(--surface-hover)]",
                     opt.disabled && "opacity-40 cursor-not-allowed",
                   )}
                   onMouseDown={(e) => e.preventDefault()}
@@ -323,7 +323,7 @@ export const AutoComplete = forwardRef<HTMLDivElement, AutoCompleteProps>(
               ref={refs.setFloating}
               style={floatingStyles}
               {...getFloatingProps()}
-              className="z-[9999] bg-white/90 dark:bg-[rgba(15,15,25,0.9)] backdrop-blur-xl border border-black/[0.06] dark:border-white/[0.08] rounded-md shadow-lg py-4 px-3 text-center text-sm text-[var(--text-muted)]"
+              className="z-[9999] rounded-lg border border-[var(--border)] bg-[var(--surface)] py-4 px-3 text-center text-sm text-[var(--muted)] shadow-lg"
             >
               {notFoundContent}
             </div>

@@ -122,12 +122,12 @@ export const InputNumber = forwardRef<HTMLInputElement, InputNumberProps>(
     return (
       <div
         className={cn(
-          "inline-flex items-center rounded-md border bg-[var(--input-bg)] transition-colors focus-within:border-[var(--accent)] focus-within:ring-1 focus-within:ring-[var(--accent)] dark:focus-within:border-[var(--accent)]",
+          "inline-flex items-center rounded-md border bg-[var(--surface)] text-[var(--text)] transition-colors focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-subtle-hover)]",
           status === "error"
             ? "border-red-500"
             : status === "warning"
               ? "border-amber-500"
-              : "border-black/[0.08] dark:border-white/[0.1]",
+              : "border-[var(--border)]",
           disabled && "opacity-50 cursor-not-allowed",
           sizeMap[size],
           className,
@@ -135,7 +135,7 @@ export const InputNumber = forwardRef<HTMLInputElement, InputNumberProps>(
         style={style}
       >
         {addonBefore ? (
-          <span className="px-2 text-[var(--text-muted)] border-r border-black/[0.08] dark:border-white/[0.1] bg-black/[0.03] dark:bg-white/[0.05] h-full flex items-center rounded-l-md text-sm">
+          <span className="px-2.5 text-[var(--muted)] border-r border-[var(--border)] bg-[var(--background)] h-full flex items-center rounded-l-md text-sm">
             {addonBefore}
           </span>
         ) : null}
@@ -158,13 +158,13 @@ export const InputNumber = forwardRef<HTMLInputElement, InputNumberProps>(
           className="w-full min-w-[3em] bg-transparent outline-none text-left px-2"
         />
         {controls ? (
-          <div className="flex flex-col border-l border-black/[0.08] dark:border-white/[0.1] shrink-0">
+          <div className="flex flex-col border-l border-[var(--border)] shrink-0">
             <button
               type="button"
               tabIndex={-1}
               disabled={disabled || (max !== undefined && (current ?? 0) >= max)}
               onMouseDown={(event) => event.preventDefault()}
-              className="px-1 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] disabled:opacity-30 flex-1"
+              className="px-1 hover:bg-[var(--surface-hover)] disabled:opacity-30 flex-1"
               onClick={increment}
             >
               <ChevronUp className="h-2.5 w-2.5" />
@@ -174,7 +174,7 @@ export const InputNumber = forwardRef<HTMLInputElement, InputNumberProps>(
               tabIndex={-1}
               disabled={disabled || (min !== undefined && (current ?? 0) <= min)}
               onMouseDown={(event) => event.preventDefault()}
-              className="px-1 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] disabled:opacity-30 flex-1 border-t border-black/[0.08] dark:border-white/[0.1]"
+              className="px-1 hover:bg-[var(--surface-hover)] disabled:opacity-30 flex-1 border-t border-[var(--border)]"
               onClick={decrement}
             >
               <ChevronDown className="h-2.5 w-2.5" />
@@ -182,7 +182,7 @@ export const InputNumber = forwardRef<HTMLInputElement, InputNumberProps>(
           </div>
         ) : null}
         {addonAfter ? (
-          <span className="px-2 text-[var(--text-muted)] border-l border-black/[0.08] dark:border-white/[0.1] bg-black/[0.03] dark:bg-white/[0.05] h-full flex items-center rounded-r-md text-sm whitespace-nowrap">
+          <span className="px-2.5 text-[var(--muted)] border-l border-[var(--border)] bg-[var(--background)] h-full flex items-center rounded-r-md text-sm whitespace-nowrap">
             {addonAfter}
           </span>
         ) : null}

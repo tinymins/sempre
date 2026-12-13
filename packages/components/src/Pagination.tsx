@@ -59,12 +59,12 @@ export function Pagination({
   const sizeClass =
     size === "small" ? "h-6 min-w-6 text-xs px-1" : "h-8 min-w-8 text-sm px-2";
   const btnBase =
-    "inline-flex items-center justify-center rounded-md border transition-colors select-none backdrop-blur-sm";
+    "inline-flex items-center justify-center rounded-md border transition-colors select-none";
 
   const inactiveClass = cn(
-    "bg-white/70 dark:bg-white/[0.04]",
-    "border-black/[0.08] dark:border-white/[0.1]",
-    "text-[var(--text-primary)]",
+    "bg-[var(--surface)]",
+    "border-[var(--border)]",
+    "text-[var(--text)]",
     disabled
       ? "opacity-40 cursor-not-allowed"
       : "hover:border-[var(--accent)] hover:text-[var(--accent)] hover:bg-[var(--accent-subtle)] cursor-pointer",

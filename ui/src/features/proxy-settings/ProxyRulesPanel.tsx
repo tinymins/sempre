@@ -66,7 +66,7 @@ export function ProxyRulesPanel({ proxies }: { proxies: FetchProxySummary[] }) {
   ]
   if (!current) return <p className="p-4 text-sm text-[var(--muted)]">{rules.error?.message ?? label('正在加载…', 'Loading…')}</p>
   const result = test.data
-  return <div className="space-y-6 pt-4">
+  return <div className="space-y-6">
     <p className="text-sm text-[var(--muted)]">{label('决定规则集、GeoIP、远程订阅、Sempre 更新、UI 和核心下载走哪个出口。选中的代理不可用时下载直接失败，不会改为直连。', 'Chooses the outbound for rule sets, GeoIP, remote subscriptions, Sempre updates, UI archives, and core downloads. If the chosen proxy is unavailable the download fails rather than connecting directly.')}</p>
     <Field label={label('默认出口', 'Default outbound')} hint={label('没有匹配规则时使用。', 'Used when no rule matches.')}><div className="max-w-sm">{outboundSelect(current.default_outbound, label('默认出口', 'Default outbound'), (default_outbound) => changeRules({ default_outbound }))}</div></Field>
     <section className="space-y-3">

@@ -20,7 +20,6 @@ import {
   type ReactNode,
   useState,
 } from "react";
-import { FloatingVibrancy } from "./FloatingVibrancy";
 import { cn } from "./utils";
 
 export interface PopoverProps {
@@ -132,21 +131,15 @@ export function Popover({
         <FloatingPortal>
           <div
             ref={refs.setFloating}
-            style={{
-              ...floatingStyles,
-              backdropFilter: "blur(var(--window-blur, 24px))",
-              WebkitBackdropFilter: "blur(var(--window-blur, 24px))",
-              borderRadius: "var(--window-radius, 10px)",
-            }}
+            style={floatingStyles}
             className={
               popupClassName ??
               cn(
-                "z-[9999] overflow-hidden bg-[rgba(255,255,255,calc(var(--window-opacity,85)/100))] dark:bg-[rgba(15,15,25,calc(var(--window-opacity,85)/100))] border border-black/[0.06] dark:border-white/[0.08] shadow-lg p-3 max-w-xs",
+                "z-[9999] max-w-xs overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 shadow-lg",
               )
             }
             {...getFloatingProps()}
           >
-            <FloatingVibrancy />
             {title ? (
               <div className="relative font-medium text-sm text-[var(--text-primary)] mb-2">
                 {title}
