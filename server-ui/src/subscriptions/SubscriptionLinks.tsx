@@ -1,5 +1,5 @@
 import { useModalState, type ModalLifecycleProps } from '../use-modal-state'
-import { Button, Modal, Popconfirm, Select, Tag, useToast } from '@acme/components'
+import { Button, Modal, Popconfirm, Select, ToneBadge, useToast } from '@acme/components'
 import { Bug, Copy, ExternalLink, Globe2, Link2 } from 'lucide-react'
 import { useState } from 'react'
 import { targetSuffix, type Target } from './diagnostic-types'
@@ -28,16 +28,16 @@ function targetPlatform(target: Target): string {
 
 function LinkRow({ label, url, copyLabel, openLabel, debugLabel, onCopy, onDebug }: { label: string; url: string; copyLabel: string; openLabel: string; debugLabel?: string; onCopy: () => void; onDebug?: () => void }) {
   const { t } = useI18n()
-  return <div className="rounded-lg border border-[var(--border)] p-3 transition-colors hover:bg-[var(--surface)]">
+  return <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <Tag color={label.toLowerCase().startsWith('clash') ? 'blue' : 'green'}><span className="inline-flex items-center gap-1">{onDebug && label.toLowerCase().startsWith('clash') ? <Globe2 size={13} /> : <Link2 size={13} />}{label}</span></Tag>
+      <ToneBadge tone={label.toLowerCase().startsWith('clash') ? 'info' : 'success'}><span className="inline-flex items-center gap-1">{onDebug && label.toLowerCase().startsWith('clash') ? <Globe2 size={13} /> : <Link2 size={13} />}{label}</span></ToneBadge>
       <div className="flex flex-wrap items-center gap-1">
-        <Button variant="text" size="small" className="text-blue-600 dark:text-blue-400" icon={<Copy size={14} />} aria-label={copyLabel} onClick={onCopy}>{t('common.copy')}</Button>
-        <Button variant="text" size="small" className="text-green-600 dark:text-green-400" icon={<ExternalLink size={14} />} aria-label={openLabel} onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}>{t('common.open')}</Button>
-        {onDebug ? <Button variant="text" size="small" className="text-orange-600 dark:text-orange-400" icon={<Bug size={14} />} aria-label={debugLabel} onClick={onDebug}>{t('debug.run')}</Button> : null}
+        <Button variant="ghost" size="small" icon={<Copy size={14} />} aria-label={copyLabel} onClick={onCopy}>{t('common.copy')}</Button>
+        <Button variant="ghost" size="small" icon={<ExternalLink size={14} />} aria-label={openLabel} onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}>{t('common.open')}</Button>
+        {onDebug ? <Button variant="ghost" size="small" icon={<Bug size={14} />} aria-label={debugLabel} onClick={onDebug}>{t('debug.run')}</Button> : null}
       </div>
     </div>
-    <p className="mt-2 select-all break-all text-xs leading-5 text-[var(--muted)]">{url}</p>
+    <p className="mt-2 select-all break-all font-mono text-xs leading-5 text-[var(--muted)]">{url}</p>
   </div>
 }
 

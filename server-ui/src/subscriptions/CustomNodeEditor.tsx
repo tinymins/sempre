@@ -1,5 +1,5 @@
 import type { ModalLifecycleProps } from '../use-modal-state'
-import { Button, CodeEditor, Modal, Popconfirm, Select, Spin, useToast } from '@acme/components'
+import { Button, CodeEditor, Field, Modal, Popconfirm, Select, Spinner, useToast } from '@acme/components'
 import { useCallback, useEffect, useState } from 'react'
 import { subscriptionApi } from './api'
 import type { CustomNode, Subscription, UserBrief } from './types'
@@ -80,18 +80,18 @@ export function CustomNodeEditor({ open, afterOpenChange, nodeId, currentUserId,
   return <Modal open={open} afterOpenChange={afterOpenChange} title={nodeId ? t('nodes.edit') : t('nodes.new')} footer={<div className="flex justify-end gap-2"><Button disabled={saving} onClick={onClose}>{t('common.cancel')}</Button>{removedEnabled.length ? <Popconfirm title={t('nodes.unassignEnabled')} description={removedEnabled.map((item) => item.remark || item.subscribeId).join('、')} okText={t('common.confirm')} cancelText={t('common.cancel')} onConfirm={save}>{saveButton}</Popconfirm> : <Button variant="primary" loading={saving} disabled={loading || (Boolean(nodeId) && !node) || !content.trim()} onClick={() => void save()}>{t('common.confirm')}</Button>}</div>} onCancel={() => { if (!saving) onClose() }} closable={!saving} keyboard={!saving} maskClosable={false} size="large">
     <div className="space-y-4">
       {error ? <p role="alert" className="text-sm text-red-600">{error}</p> : null}
-      {loading ? <Spin size="small" /> : null}
+      {loading ? <div className="grid min-h-20 place-items-center"><Spinner /></div> : null}
       {nodeId && !node && !loading ? <Button size="small" onClick={() => { setLoading(true); setError(''); void load() }}>{t('editor.reload')}</Button> : null}
-      <div className="space-y-1 text-sm"><span className="text-red-600" aria-hidden="true">* </span>{t('nodes.content')}
+      <Field label={<span><span className="text-red-600" aria-hidden="true">* </span>{t('nodes.content')}</span>}>
         <CodeEditor value={content} height={320} ariaLabel={t('nodes.content')} readOnly={loading || (Boolean(nodeId) && !node)} onChange={(next) => { if (!loading && (!nodeId || node)) setContent(next) }} />
-      </div>
-      <label className="block space-y-1 text-sm">{t('nodes.authorized')}
+      </Field>
+      <Field label={t('nodes.authorized')}>
         <Select mode="multiple" value={authorizedUserIds} disabled={loading || !canManage || users === null} options={users?.filter((user) => user.id !== currentUserId).map((user) => ({ value: user.id, label: `${user.name} (${user.email})` })) ?? []} onChange={(next) => setAuthorizedUserIds(next as string[])} showSearch className="w-full" />
-      </label>
+      </Field>
       {usersError ? <p role="alert" className="text-sm text-red-600">{usersError} <Button size="small" onClick={() => void retryUsers()}>{t('common.retry')}</Button></p> : null}
-      <label className="block space-y-1 text-sm">{t('nodes.assignments')}
+      <Field label={t('nodes.assignments')}>
         <Select mode="multiple" value={assignedSubscribeIds} disabled={loading || !canManage || subscriptions === null} options={subscriptions?.map((item) => ({ value: item.id, label: item.remark || item.id })) ?? []} onChange={(next) => setAssignedSubscribeIds(next as string[])} showSearch className="w-full" />
-      </label>
+      </Field>
       {subscriptionsError ? <p role="alert" className="text-sm text-red-600">{subscriptionsError} <Button size="small" onClick={() => void retrySubscriptions()}>{t('common.retry')}</Button></p> : null}
     </div>
   </Modal>

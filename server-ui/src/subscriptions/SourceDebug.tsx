@@ -1,5 +1,5 @@
 import type { ModalLifecycleProps } from '../use-modal-state'
-import { Button, Collapse, Modal, Select, Spin, Table, Tag, Tooltip } from '@acme/components'
+import { Button, Collapse, Field, Modal, Select, Spinner, Table, ToneBadge, Tooltip } from '@acme/components'
 import { useEffect, useRef, useState } from 'react'
 import { proxyApi, type SubscriptionProxy } from '../proxies/api'
 import { subscriptionApi } from './api'
@@ -66,19 +66,19 @@ export function SourceDebug({ open, afterOpenChange, source, saved, onClose }: {
         <div><dt className="text-[var(--muted)]">{diagnosticText(locale, 'cacheTtlMinutes')}</dt><dd>{number(displayedSource.cacheTtlMinutes ?? 60)}</dd></div>
         <div className="min-w-0"><dt className="text-[var(--muted)]">{diagnosticText(locale, 'prefix')}</dt><dd className="break-words">{displayedSource.prefix || '—'}</dd></div>
       </dl>
-      <div className="flex items-end gap-2"><label className="min-w-48 flex-1 space-y-1 text-sm">{t('sourceDebug.mode')}
+      <div className="flex items-end gap-2"><Field label={t('sourceDebug.mode')} className="min-w-48 flex-1">
         <Select value={mode} disabled={loading} options={[{ value: 'bypass-cache', label: t('sourceDebug.bypass') }, ...(saved ? [{ value: 'production', label: t('sourceDebug.production') }] : [])]} onChange={(next) => { stop(); setMode(next as typeof mode); setResult(null); setProgress([]); setError('') }} className="w-full" />
-      </label><Button variant="primary" loading={loading} onClick={() => void run()}>{t('sourceDebug.run')}</Button>{loading ? <Button onClick={stop}>{t('debug.cancel')}</Button> : null}</div>
+      </Field><Button variant="primary" loading={loading} onClick={() => void run()}>{t('sourceDebug.run')}</Button>{loading ? <Button onClick={stop}>{t('debug.cancel')}</Button> : null}</div>
       {error ? <p role="alert" className="text-sm text-red-600">{error}</p> : null}
-      {loading ? <Spin /> : null}
+      {loading ? <div className="grid min-h-16 place-items-center"><Spinner /></div> : null}
       {progress.length ? <section className="space-y-2"><h3 className="text-sm font-semibold">{t('debug.stages')}</h3>
         <DiagnosticTimeline stages={progress} />
       </section> : null}
       {result ? <>
         <div className="flex flex-wrap gap-2 text-sm">
-          <Tag color={result.status && result.status >= 400 ? 'red' : 'blue'}>{result.status === null ? result.cacheState === 'fresh' ? t('sourceDebug.cacheHit') : t('sourceDebug.noHttp') : `HTTP ${result.status}`}</Tag>
-          <Tag color={result.cached ? 'green' : 'default'}>{t('sourceDebug.cache', { state: result.cacheState })}</Tag>
-          <Tag>{diagnosticText(locale, 'elapsedMs')}: {number(result.elapsedMs)} ms</Tag><Tag>{number(result.bodyBytes)} B</Tag>
+          <ToneBadge tone={result.status && result.status >= 400 ? 'danger' : 'info'}>{result.status === null ? result.cacheState === 'fresh' ? t('sourceDebug.cacheHit') : t('sourceDebug.noHttp') : `HTTP ${result.status}`}</ToneBadge>
+          <ToneBadge tone={result.cached ? 'success' : 'neutral'}>{t('sourceDebug.cache', { state: result.cacheState })}</ToneBadge>
+          <ToneBadge>{diagnosticText(locale, 'elapsedMs')}: {number(result.elapsedMs)} ms</ToneBadge><ToneBadge>{number(result.bodyBytes)} B</ToneBadge>
         </div>
         <p className="break-words text-xs text-[var(--muted)]">{t('sourceDebug.summary', { status: result.ok ? t('common.completed') : t('common.failed'), ua: result.ua, count: number(result.nodeCount) })}</p>
         {result.warning ? <p className="text-xs text-amber-700">{result.warning}</p> : null}
