@@ -14,8 +14,8 @@ export interface UIContextValue {
 const defaultValue: UIContextValue = {
   wallpaperUrl: null,
   theme: "light",
-  windowBlur: 12,
-  windowOpacity: 85,
+  windowBlur: 0,
+  windowOpacity: 100,
 };
 
 export const UIContext = createContext<UIContextValue>(defaultValue);

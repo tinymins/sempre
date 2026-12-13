@@ -286,8 +286,7 @@ export function Table<T = Record<string, unknown>>({
       <div
         ref={scrollContainerRef}
         className={cn(
-          "overflow-auto rounded-lg border border-black/[0.06] dark:border-white/[0.08]",
-          "backdrop-blur bg-white/[0.03] dark:bg-white/[0.02]",
+          "overflow-auto rounded-lg border border-[var(--border)] bg-[var(--surface)]",
         )}
         style={{
           ...(virtual && scroll?.y
@@ -303,14 +302,14 @@ export function Table<T = Record<string, unknown>>({
           style={{ minWidth: scroll?.x }}
         >
           <thead>
-            <tr className="bg-black/[0.02] dark:bg-white/[0.04]">
+            <tr className="bg-[var(--background)]">
               {expandable?.expandedRowRender && (
                 <th
                   className={cn(
                     sizeClass,
-                    "text-center font-medium text-[var(--text-secondary)] whitespace-nowrap border-b border-black/[0.06] dark:border-white/[0.08] w-10",
+                    "text-center font-medium text-[var(--muted)] whitespace-nowrap border-b border-[var(--border)] w-10",
                     bordered &&
-                      "border-r border-black/[0.06] dark:border-white/[0.08]",
+                      "border-r border-[var(--border)]",
                   )}
                 />
               )}
@@ -325,14 +324,14 @@ export function Table<T = Record<string, unknown>>({
                     aria-sort={ariaSort}
                     className={cn(
                       sizeClass,
-                      "text-left font-medium text-[var(--text-secondary)] whitespace-nowrap border-b border-black/[0.06] dark:border-white/[0.08]",
+                      "text-left font-medium text-[var(--muted)] whitespace-nowrap border-b border-[var(--border)]",
                       isSortable &&
-                        "cursor-pointer select-none hover:text-[var(--text-primary)] transition-colors",
-                      isActiveSorted && "!text-[var(--accent)]",
+                        "cursor-pointer select-none hover:text-[var(--text)] transition-colors",
+                      isActiveSorted && "!text-[var(--accent-text)]",
                       col.align === "center" && "text-center",
                       col.align === "right" && "text-right",
                       virtual &&
-                        "sticky top-0 z-[1] bg-[rgba(252,252,255,0.96)] dark:bg-[rgba(14,14,24,0.96)]",
+                        "sticky top-0 z-[1] bg-[var(--background)]",
                       !virtual && col.fixed === "left" && "sticky left-0 z-10",
                       !virtual &&
                         col.fixed === "right" &&
@@ -340,7 +339,7 @@ export function Table<T = Record<string, unknown>>({
                       virtual && col.fixed === "left" && "left-0 z-[2]",
                       virtual && col.fixed === "right" && "right-0 z-[2]",
                       bordered &&
-                        "border-r border-black/[0.06] dark:border-white/[0.08] last:border-r-0",
+                        "border-r border-[var(--border)] last:border-r-0",
                     )}
                     onClick={
                       isSortable

@@ -2,9 +2,9 @@ import React, { type ReactNode, type RefObject, useEffect, useMemo } from "react
 import type { SelectOption } from "./Select.types";
 
 export const selectSizeMap = {
-  small: "min-h-6 py-0 text-xs",
-  middle: "min-h-8 py-0.5 text-sm",
-  large: "min-h-10 py-1 text-base",
+  small: "min-h-7 py-0.5 text-xs",
+  middle: "min-h-9 py-1 text-sm",
+  large: "min-h-10 py-1.5 text-base",
 };
 
 export function useVirtualActiveScroll(

@@ -92,7 +92,7 @@ export function Tag({
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded-lg font-medium whitespace-nowrap dark:backdrop-blur-sm",
+        "inline-flex items-center gap-1 rounded font-medium whitespace-nowrap",
         size === "small"
           ? "px-1.5 py-px text-[10px] leading-4"
           : "px-2 py-0.5 text-xs",

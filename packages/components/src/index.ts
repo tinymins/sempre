@@ -4,8 +4,32 @@
  * 此包包含与业务逻辑无关的通用 UI 组件，可在多个应用间复用。
  */
 
+export {
+  AcmeContentBoundary,
+  AcmeContentScope,
+  AcmeProviders,
+} from "./AcmeAppProvider";
 export type { AlertProps } from "./Alert";
 export { Alert } from "./Alert";
+export type {
+  ConsoleLinkRenderProps,
+  ConsoleNavItem,
+  ConsoleNavSection,
+  ConsoleShellProps,
+} from "./ConsoleShell";
+export { ConsoleShell } from "./ConsoleShell";
+export type {
+  ConfirmDialogProps,
+  ToneBadgeTone,
+} from "./PagePrimitives";
+export {
+  ConfirmDialog,
+  EmptyState,
+  Field,
+  PageTitle,
+  Spinner,
+  ToneBadge,
+} from "./PagePrimitives";
 export type {
   AppSidebarItem,
   AppSidebarProps,
@@ -75,6 +99,12 @@ export type { ImageProps } from "./Image";
 export { Image } from "./Image";
 export type { InlineEmojiPickerProps } from "./InlineEmojiPicker";
 export { InlineEmojiPicker } from "./InlineEmojiPicker";
+export type {
+  InputProps,
+  PasswordProps,
+  SearchInputProps,
+  TextAreaProps,
+} from "./Input";
 export { Input, Password, SearchInput, TextArea } from "./Input";
 export type { InputNumberProps } from "./InputNumber";
 export { InputNumber } from "./InputNumber";

@@ -79,7 +79,7 @@ export function renderRows<T>(
       <tr
         key={key}
         className={cn(
-          "border-b border-black/[0.04] dark:border-white/[0.04] hover:bg-black/[0.02] dark:hover:bg-white/[0.03] transition-colors",
+          "border-b border-[var(--border)] last:border-b-0 hover:bg-[var(--surface-hover)]/60 transition-colors",
           rowCls,
           rowPropClassName,
         )}

@@ -30,8 +30,8 @@ export interface InputProps
 }
 
 const sizeMap = {
-  small: "px-2 py-0.5 text-xs h-6",
-  middle: "px-3 py-1.5 text-sm h-8",
+  small: "px-2.5 py-0.5 text-xs h-7",
+  middle: "px-3 py-1.5 text-sm h-9",
   large: "px-3 py-2 text-base h-10",
 };
 
@@ -53,12 +53,12 @@ const BaseInput = forwardRef<HTMLInputElement, InputProps>(
       className={cn(
         variant === "inline"
           ? "flex min-w-0 max-w-full items-center"
-          : "w-full flex items-center gap-2 rounded-md border bg-[var(--input-bg)] transition-colors focus-within:border-[var(--accent)] focus-within:ring-1 focus-within:ring-[var(--accent)] dark:focus-within:border-[var(--accent)]",
+          : "w-full flex items-center gap-2 rounded-md border bg-[var(--surface)] text-[var(--text)] transition-colors focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-subtle-hover)]",
         variant !== "inline" && (status === "error"
           ? "border-red-500"
           : status === "warning"
             ? "border-amber-500"
-            : "border-black/[0.08] dark:border-white/[0.1]"),
+            : "border-[var(--border)]"),
         variant !== "inline" && sizeMap[size],
         className,
       )}
@@ -138,12 +138,12 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(
     <textarea
       ref={ref}
       className={cn(
-        "w-full rounded-md border bg-[var(--input-bg)] transition-colors focus:border-[var(--accent)] focus:ring-1 focus:ring-[var(--accent)] outline-none placeholder:text-[var(--text-muted)]",
+        "w-full rounded-md border bg-[var(--surface)] text-[var(--text)] transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-subtle-hover)] outline-none placeholder:text-[var(--text-muted)]",
         status === "error"
           ? "border-red-500"
           : status === "warning"
             ? "border-amber-500"
-            : "border-black/[0.08] dark:border-white/[0.1]",
+            : "border-[var(--border)]",
         size === "small"
           ? "px-2 py-1 text-xs"
           : size === "large"

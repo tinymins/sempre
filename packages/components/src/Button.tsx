@@ -6,13 +6,15 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?:
     | "primary"
     | "default"
+    | "secondary"
+    | "ghost"
     | "dashed"
     | "text"
     | "link"
     | "danger"
     | "unstyled";
   /** Size */
-  size?: "xs" | "small" | "middle" | "large";
+  size?: "xs" | "small" | "middle" | "normal" | "large" | "icon";
   /** Show loading spinner */
   loading?: boolean;
   /** Make the button full width */
@@ -31,23 +33,29 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const variantClasses: Record<NonNullable<ButtonProps["variant"]>, string> = {
   primary:
-    "bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)] active:brightness-90 border-transparent shadow-sm",
+    "bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)] active:brightness-95 border-transparent",
   default:
-    "bg-white/70 dark:bg-white/[0.05] text-[var(--text-primary,#0f172a)] border-black/[0.08] dark:border-white/[0.1] hover:text-[var(--accent)] hover:border-[var(--accent)] backdrop-blur-sm",
+    "bg-[var(--surface)] text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-hover)]",
+  secondary:
+    "bg-[var(--surface)] text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-hover)]",
+  ghost:
+    "bg-transparent text-[var(--muted)] border-transparent hover:bg-[var(--surface-hover)] hover:text-[var(--text)]",
   dashed:
-    "bg-white/70 dark:bg-white/[0.05] text-[var(--text-primary,#0f172a)] border-black/[0.08] dark:border-white/[0.1] border-dashed hover:text-[var(--accent)] hover:border-[var(--accent)] backdrop-blur-sm",
-  text: "bg-transparent text-[var(--text-primary,#0f172a)] border-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06]",
-  link: "bg-transparent text-[var(--accent)] border-transparent underline hover:brightness-110 p-0 h-auto",
+    "bg-[var(--surface)] text-[var(--text)] border-[var(--border)] border-dashed hover:border-[var(--accent)] hover:text-[var(--accent-text)]",
+  text: "bg-transparent text-[var(--text)] border-transparent hover:bg-[var(--surface-hover)]",
+  link: "bg-transparent text-[var(--accent-text)] border-transparent underline hover:brightness-110 p-0 h-auto",
   danger:
-    "bg-white/70 dark:bg-white/[0.05] text-red-500 border-red-300 hover:text-red-600 hover:border-red-400 dark:text-red-400 dark:border-red-500",
+    "bg-red-600 text-white hover:bg-red-700 border-transparent",
   unstyled: "",
 };
 
 const sizeClasses: Record<NonNullable<ButtonProps["size"]>, string> = {
   xs: "px-1.5 py-px text-[10px] h-5",
-  small: "px-2 py-0.5 text-xs h-6",
-  middle: "px-3 py-1 text-sm h-8",
+  small: "px-2.5 py-0.5 text-xs h-7",
+  middle: "px-3 py-1 text-sm h-9",
+  normal: "px-3 py-1 text-sm h-9",
   large: "px-4 py-1.5 text-base h-10",
+  icon: "size-9 px-0",
 };
 
 export function Button({
@@ -82,19 +90,20 @@ export function Button({
       type={htmlType ?? nativeType ?? "button"}
       disabled={isDisabled}
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] select-none cursor-pointer",
-        !isUnstyled && "border font-medium transition-all duration-150",
+        "inline-flex shrink-0 items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] select-none cursor-pointer",
+        !isUnstyled && "border font-medium transition-colors duration-150",
         variantClasses[variant],
         !isUnstyled && variant !== "link" && sizeClasses[size],
         !isUnstyled && shapeClass,
         block && "w-full",
-        isDisabled && "opacity-50 !cursor-not-allowed",
+        isDisabled && "opacity-50 !cursor-not-allowed pointer-events-none",
         danger &&
           variant === "link" &&
-          "!text-red-500 hover:!text-red-600 dark:!text-red-400 dark:hover:!text-red-300",
+          "!text-red-600 hover:!text-red-700 dark:!text-red-400 dark:hover:!text-red-300",
         danger &&
           variant !== "link" &&
-          "!text-red-500 !border-transparent hover:!text-red-600 hover:!bg-red-50 dark:!text-red-400 dark:hover:!text-red-300 dark:hover:!bg-red-900/20",
+          variant !== "danger" &&
+          "!text-red-600 !border-transparent hover:!text-red-700 hover:!bg-red-500/10 dark:!text-red-400 dark:hover:!text-red-300",
         className,
       )}
       {...rest}

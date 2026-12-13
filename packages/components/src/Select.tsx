@@ -273,23 +273,21 @@ export function Select({
       <div
         ref={refs.setReference}
         className={cn(
-          "inline-flex items-center gap-1 px-2 rounded-md border bg-[var(--input-bg)] cursor-pointer transition-colors",
+          "inline-flex items-center gap-1 px-2.5 rounded-md border bg-[var(--surface)] text-[var(--text)] cursor-pointer transition-colors",
           open
-            ? "border-[var(--accent)] ring-1 ring-[var(--accent)]"
+            ? "border-[var(--accent)] ring-2 ring-[var(--accent-subtle-hover)]"
             : status === "error"
               ? "border-red-500"
               : status === "warning"
                 ? "border-amber-500"
-                : "border-black/[0.08] dark:border-white/[0.1]",
+                : "border-[var(--border)]",
           disabled &&
-            "opacity-50 cursor-not-allowed bg-black/[0.02] dark:bg-white/[0.02]",
+            "opacity-50 cursor-not-allowed bg-[var(--surface-hover)]",
           selectSizeMap[size],
           addonBefore != null ? "py-0 pl-0" : undefined,
           className,
         )}
-        style={{
-          ...style,
-        }}
+        style={style}
         aria-label={ariaLabel}
         {...getReferenceProps()}
       >
