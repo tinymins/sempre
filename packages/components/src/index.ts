@@ -186,6 +186,12 @@ export { UIContext, useUIContext } from "./UIContext";
 export type { UploadChangeInfo, UploadFile, UploadProps } from "./Upload";
 export { Dragger, Upload } from "./Upload";
 // ─── Utilities ───
+export {
+  compareDate,
+  compareNumber,
+  compareText,
+  compareValues,
+} from "./sort";
 export { cn } from "./utils";
 
 export { randomUuid } from './randomUuid'

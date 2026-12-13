@@ -1,4 +1,4 @@
-import { Alert, Button, Popconfirm, Table, ToneBadge, useToast } from '@acme/components'
+import { Alert, Button, Popconfirm, Table, ToneBadge, compareDate, compareText, useToast } from '@acme/components'
 import { Pencil, Power, Trash2, Zap } from 'lucide-react'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useState } from 'react'
 import { useI18n } from '../i18n/provider'
@@ -124,6 +124,11 @@ export const ProxyNodesPanel = forwardRef<
           {
             title: t('proxies.name'),
             minWidth: 180,
+            sorter: (left, right) =>
+              compareText(
+                builtin(left) ? t('proxies.system') : left.name,
+                builtin(right) ? t('proxies.system') : right.name,
+              ),
             render: (_, row) =>
               builtin(row) ? (
                 <div className="flex items-center gap-2">
@@ -139,11 +144,21 @@ export const ProxyNodesPanel = forwardRef<
           {
             title: `${t('common.protocol')} / ${t('proxies.engine')}`,
             width: 160,
+            sorter: (left, right) =>
+              compareText(
+                builtin(left) ? '' : `${left.protocol} / ${left.engine}`,
+                builtin(right) ? '' : `${right.protocol} / ${right.engine}`,
+              ),
             render: (_, row) => (builtin(row) ? '—' : `${row.protocol} / ${row.engine}`),
           },
           {
             title: t('common.status'),
             width: 130,
+            sorter: (left, right) =>
+              compareText(
+                builtin(left) ? '' : t(`proxies.status.${left.status}` as MessageKey),
+                builtin(right) ? '' : t(`proxies.status.${right.status}` as MessageKey),
+              ),
             render: (_, row) =>
               builtin(row) ? (
                 '—'
@@ -159,6 +174,8 @@ export const ProxyNodesPanel = forwardRef<
             title: t('proxies.referenceCount'),
             width: 90,
             className: 'tabular-nums',
+            sorter: (left, right) =>
+              (builtin(left) ? -1 : left.referenceCount) - (builtin(right) ? -1 : right.referenceCount),
             render: (_, row) =>
               builtin(row) ? '—' : <span title={t('proxies.references', { count: row.referenceCount })}>{row.referenceCount}</span>,
           },
@@ -166,6 +183,8 @@ export const ProxyNodesPanel = forwardRef<
             title: t('proxies.checked'),
             width: 170,
             className: 'text-[var(--muted)] tabular-nums',
+            sorter: (left, right) =>
+              compareDate(builtin(left) ? '' : left.checkedAt, builtin(right) ? '' : right.checkedAt),
             render: (_, row) => (builtin(row) || !row.checkedAt ? '—' : date(row.checkedAt)),
           },
           {

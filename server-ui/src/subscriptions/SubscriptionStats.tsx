@@ -1,5 +1,5 @@
 import type { ModalLifecycleProps } from '../use-modal-state'
-import { Modal, Pagination, Spinner, Table, ToneBadge, Tooltip } from '@acme/components'
+import { Modal, Pagination, Spinner, Table, ToneBadge, Tooltip, compareDate, compareText } from '@acme/components'
 import { useEffect, useState } from 'react'
 import { subscriptionApi } from './api'
 import type { AccessStats } from './diagnostic-types'
@@ -40,11 +40,11 @@ export function SubscriptionStats({ open, afterOpenChange, subscription, onClose
       </section>
       <section><h3 className="mb-2 text-sm font-semibold">{t('stats.recent')}</h3>
         <Table rowKey="id" dataSource={stats.recentAccesses} pagination={false} scroll={{ x: 930 }} columns={[
-          { title: t('common.time'), width: 170, minWidth: 170, className: 'whitespace-nowrap tabular-nums text-[var(--muted)]', render: (_, item) => date(item.createdAt) },
-          { title: t('common.format'), width: 210, minWidth: 210, className: 'whitespace-nowrap', render: (_, item) => <ToneBadge tone={accessTypeTone(item.accessType)}>{item.accessType.toUpperCase()}</ToneBadge> },
-          { title: t('stats.nodeCount'), width: 100, minWidth: 100, className: 'whitespace-nowrap', render: (_, item) => item.nodeCount === null ? '—' : number(item.nodeCount) },
-          { title: t('stats.ip'), width: 160, minWidth: 160, ellipsis: true, render: (_, item) => <Tooltip title={item.ip}><span className="block truncate">{item.ip || '—'}</span></Tooltip> },
-          { title: t('common.userAgent'), width: 290, minWidth: 290, ellipsis: true, render: (_, item) => <Tooltip title={item.userAgent}><span className="block truncate">{item.userAgent || '—'}</span></Tooltip> },
+          { title: t('common.time'), width: 170, minWidth: 170, className: 'whitespace-nowrap tabular-nums text-[var(--muted)]', sorter: (left, right) => compareDate(left.createdAt, right.createdAt), render: (_, item) => date(item.createdAt) },
+          { title: t('common.format'), width: 210, minWidth: 210, className: 'whitespace-nowrap', sorter: (left, right) => compareText(left.accessType, right.accessType), render: (_, item) => <ToneBadge tone={accessTypeTone(item.accessType)}>{item.accessType.toUpperCase()}</ToneBadge> },
+          { title: t('stats.nodeCount'), width: 100, minWidth: 100, className: 'whitespace-nowrap', sorter: (left, right) => (left.nodeCount ?? -1) - (right.nodeCount ?? -1), render: (_, item) => item.nodeCount === null ? '—' : number(item.nodeCount) },
+          { title: t('stats.ip'), width: 160, minWidth: 160, ellipsis: true, sorter: (left, right) => compareText(left.ip, right.ip), render: (_, item) => <Tooltip title={item.ip}><span className="block truncate">{item.ip || '—'}</span></Tooltip> },
+          { title: t('common.userAgent'), width: 290, minWidth: 290, ellipsis: true, sorter: (left, right) => compareText(left.userAgent, right.userAgent), render: (_, item) => <Tooltip title={item.userAgent}><span className="block truncate">{item.userAgent || '—'}</span></Tooltip> },
         ]} locale={{ emptyText: t('common.noData') }} />
         <Pagination className="mt-3" current={page} total={stats.recentAccessTotal} pageSize={20} onChange={setPage} />
       </section>

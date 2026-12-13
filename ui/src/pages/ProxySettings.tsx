@@ -10,6 +10,7 @@ import { fetchProxiesKey, useFetchProxies, type FetchProxyInput, type FetchProxy
 import { api } from '../lib/api'
 import { useI18n } from '../lib/i18n'
 import { useSession } from '../lib/session'
+import { compareText } from '../lib/sort'
 import type { CustomNode } from '../lib/types'
 
 type Mode = 'custom-node' | 'import' | 'manual'
@@ -41,11 +42,12 @@ export function ProxySettings() {
     onSuccess: ({ id, name, content, custom_node_id, enabled }) => setEditing({ id, input: { name, content, custom_node_id, enabled } }),
     onError: failed,
   })
+  const sourceLabel = (item: FetchProxySummary) => item.custom_node_id ? label('自定义节点', 'Custom node') : label('独立配置', 'Standalone')
   const columns: Array<TableColumn<FetchProxySummary>> = [
-    { title: label('名称', 'Name'), dataIndex: 'name', key: 'name', render: (_value, item) => <div className="flex items-center gap-2"><span>{item.name}</span>{item.enabled ? null : <Tag>{label('已停用', 'Disabled')}</Tag>}</div> },
-    { title: label('协议', 'Protocol'), key: 'protocol', width: 140, render: (_value, item) => item.protocol ?? <span title={item.error ?? undefined} className="text-red-600">{label('配置无效', 'Invalid')}</span> },
-    { title: label('来源', 'Source'), key: 'source', width: 130, render: (_value, item) => item.custom_node_id ? label('自定义节点', 'Custom node') : label('独立配置', 'Standalone') },
-    { title: label('引用', 'Used by'), dataIndex: 'reference_count', key: 'reference_count', width: 80 },
+    { title: label('名称', 'Name'), dataIndex: 'name', key: 'name', sorter: (left, right) => compareText(left.name, right.name), render: (_value, item) => <div className="flex items-center gap-2"><span>{item.name}</span>{item.enabled ? null : <Tag>{label('已停用', 'Disabled')}</Tag>}</div> },
+    { title: label('协议', 'Protocol'), key: 'protocol', width: 140, sorter: (left, right) => compareText(left.protocol ?? '', right.protocol ?? ''), render: (_value, item) => item.protocol ?? <span title={item.error ?? undefined} className="text-red-600">{label('配置无效', 'Invalid')}</span> },
+    { title: label('来源', 'Source'), key: 'source', width: 130, sorter: (left, right) => compareText(sourceLabel(left), sourceLabel(right)), render: (_value, item) => sourceLabel(item) },
+    { title: label('引用', 'Used by'), dataIndex: 'reference_count', key: 'reference_count', width: 80, sorter: (left, right) => left.reference_count - right.reference_count },
     {
       title: label('操作', 'Actions'), key: 'actions', width: 170, render: (_value, item) => <div className="flex items-center gap-1">
         <Button variant="ghost" title={label('测试', 'Test')} aria-label={label('测试', 'Test')} disabled={!item.enabled || test.isPending} onClick={() => test.mutate(item.id)}><Zap size={15} /></Button>

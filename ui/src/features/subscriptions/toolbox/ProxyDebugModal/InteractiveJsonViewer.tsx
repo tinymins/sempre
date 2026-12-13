@@ -1,7 +1,16 @@
 import type { FieldOrigin } from "@acme/types";
 import { CodePanel } from "@acme/components";
+import { ChevronDown, ChevronsUpDown, ChevronUp } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  buildSortedProvenanceRows,
+  formatCellValue,
+  getSourceDescription,
+  isDescendant,
+  type ProvenanceSort,
+  type ProvenanceSortKey,
+} from "./provenanceRows";
 
 // ─── Exports ───
 
@@ -130,16 +139,6 @@ function JsonNode({
 
 // ─── Constants for Provenance Table ───
 
-const STEP_ICONS: Record<string, string> = {
-  core: "🏗️",
-  tls: "🔒",
-  transport: "🔀",
-  multiplex: "📡",
-  dial: "📞",
-  type: "🔧",
-  unknown: "❓",
-};
-
 const TRANSFORM_COLORS: Record<string, string> = {
   direct:
     "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300",
@@ -153,133 +152,6 @@ const TRANSFORM_COLORS: Record<string, string> = {
   container: "bg-teal-100 text-teal-800 dark:bg-teal-900/30 dark:text-teal-300",
   generated: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
 };
-
-// ─── Provenance Table ───
-
-interface ProvenanceRow {
-  path: string;
-  key: string;
-  depth: number;
-  value: unknown;
-  origin?: FieldOrigin;
-  hasChildren: boolean;
-}
-
-function buildProvenanceRows(
-  data: Record<string, unknown>,
-  fieldOrigins: Record<string, FieldOrigin>,
-  prefix: string,
-  depth: number,
-): ProvenanceRow[] {
-  const rows: ProvenanceRow[] = [];
-  for (const [key, val] of Object.entries(data)) {
-    const path = prefix ? `${prefix}.${key}` : key;
-    const origin = fieldOrigins[path];
-    const isObj =
-      val !== null && typeof val === "object" && !Array.isArray(val);
-    const isArr = Array.isArray(val);
-    rows.push({
-      path,
-      key,
-      depth,
-      value: val,
-      origin,
-      hasChildren:
-        (isObj && Object.keys(val as object).length > 0) ||
-        (isArr && (val as unknown[]).length > 0),
-    });
-    if (isObj) {
-      rows.push(
-        ...buildProvenanceRows(
-          val as Record<string, unknown>,
-          fieldOrigins,
-          path,
-          depth + 1,
-        ),
-      );
-    } else if (isArr) {
-      for (let i = 0; i < (val as unknown[]).length; i++) {
-        const item = (val as unknown[])[i];
-        const itemPath = `${path}[${i}]`;
-        const itemOrigin = fieldOrigins[itemPath];
-        if (item !== null && typeof item === "object" && !Array.isArray(item)) {
-          rows.push({
-            path: itemPath,
-            key: `[${i}]`,
-            depth: depth + 1,
-            value: item,
-            origin: itemOrigin,
-            hasChildren: Object.keys(item as object).length > 0,
-          });
-          rows.push(
-            ...buildProvenanceRows(
-              item as Record<string, unknown>,
-              fieldOrigins,
-              itemPath,
-              depth + 2,
-            ),
-          );
-        }
-      }
-    }
-  }
-  return rows;
-}
-
-function isDescendant(childPath: string, parentPath: string): boolean {
-  return (
-    childPath.startsWith(`${parentPath}.`) ||
-    childPath.startsWith(`${parentPath}[`)
-  );
-}
-
-function formatCellValue(
-  value: unknown,
-  t: (key: string, opts?: Record<string, unknown>) => string,
-): string {
-  if (value === null) return "null";
-  if (value === undefined) return "undefined";
-  if (typeof value === "boolean") return String(value);
-  if (typeof value === "number") return String(value);
-  if (typeof value === "string") return JSON.stringify(value);
-  if (Array.isArray(value))
-    return t("proxy.debug.originTableJsonArray", { count: value.length });
-  if (typeof value === "object") return t("proxy.debug.originTableJsonObject");
-  return String(value);
-}
-
-function getSourceDescription(
-  origin: FieldOrigin | undefined,
-  t: (key: string, opts?: string | Record<string, unknown>) => string,
-): string {
-  if (!origin) return "—";
-  const icon = STEP_ICONS[origin.step] ?? "❓";
-  const step = t(`proxy.debug.originStep.${origin.step}`);
-  const parts: string[] = [`${icon} ${step}`];
-
-  if (origin.transform === "container" && origin.sources) {
-    parts.push(
-      t("proxy.debug.originTableFromFields", {
-        fields: origin.sources.join(", "),
-      }) as string,
-    );
-  } else if (origin.sourceKey) {
-    let src = `${t("proxy.debug.originSourceKey")}: .${origin.sourceKey}`;
-    if (origin.sourceValue !== undefined) {
-      const sv = JSON.stringify(origin.sourceValue);
-      if (sv.length <= 40) src += ` = ${sv}`;
-    }
-    parts.push(src);
-  }
-
-  if (origin.reason && origin.reason !== "converter_internal") {
-    parts.push(
-      `💡 ${t(`proxy.debug.originReason.${origin.reason}`, origin.reason)}`,
-    );
-  }
-
-  return parts.join(" · ");
-}
 
 const TRANSFORM_TEXT_COLORS: Record<string, string> = {
   direct: "text-green-700 dark:text-green-400",
@@ -302,9 +174,12 @@ export function ProvenanceTable({
   maxHeight?: number;
 }) {
   const { t } = useTranslation();
+  const [sort, setSort] = useState<ProvenanceSort>(null);
+  const toggleSort = (key: ProvenanceSortKey) =>
+    setSort((prev) => (prev?.key === key ? (prev.dir === "asc" ? { key, dir: "desc" } : null) : { key, dir: "asc" }));
   const allRows = useMemo(
-    () => buildProvenanceRows(data, fieldOrigins, "", 0),
-    [data, fieldOrigins],
+    () => buildSortedProvenanceRows(data, fieldOrigins, sort, t),
+    [data, fieldOrigins, sort, t],
   );
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
@@ -352,18 +227,42 @@ export function ProvenanceTable({
       <table className="w-full text-xs border-collapse">
         <thead className="sticky top-0 z-10">
           <tr className="bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300">
-            <th className="text-left px-2 py-1.5 font-semibold border-b border-gray-200 dark:border-gray-700 whitespace-nowrap">
-              {t("proxy.debug.originTablePath")}
-            </th>
-            <th className="text-left px-2 py-1.5 font-semibold border-b border-gray-200 dark:border-gray-700 whitespace-nowrap">
-              {t("proxy.debug.originTableValue")}
-            </th>
-            <th className="text-left px-2 py-1.5 font-semibold border-b border-gray-200 dark:border-gray-700 whitespace-nowrap">
-              {t("proxy.debug.originTableTransform")}
-            </th>
-            <th className="text-left px-2 py-1.5 font-semibold border-b border-gray-200 dark:border-gray-700">
-              {t("proxy.debug.originTableSource")}
-            </th>
+            {(
+              [
+                ["path", t("proxy.debug.originTablePath")],
+                ["value", t("proxy.debug.originTableValue")],
+                ["transform", t("proxy.debug.originTableTransform")],
+                ["source", t("proxy.debug.originTableSource")],
+              ] as const
+            ).map(([key, label]) => {
+              const active = sort?.key === key;
+              return (
+                <th
+                  key={key}
+                  aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}
+                  tabIndex={0}
+                  onClick={() => toggleSort(key)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      toggleSort(key);
+                    }
+                  }}
+                  className="text-left px-2 py-1.5 font-semibold border-b border-gray-200 dark:border-gray-700 whitespace-nowrap cursor-pointer select-none hover:text-gray-900 dark:hover:text-gray-100"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    {label}
+                    {active && sort.dir === "asc" ? (
+                      <ChevronUp className="h-3 w-3" />
+                    ) : active && sort.dir === "desc" ? (
+                      <ChevronDown className="h-3 w-3" />
+                    ) : (
+                      <ChevronsUpDown className="h-3 w-3 opacity-40" />
+                    )}
+                  </span>
+                </th>
+              );
+            })}
           </tr>
         </thead>
         <tbody>

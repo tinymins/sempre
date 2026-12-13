@@ -1,4 +1,4 @@
-import { Button, CodeEditor, Form, Modal, Table, Tag } from '@acme/components'
+import { Button, CodeEditor, Form, Modal, Table, Tag, compareText } from '@acme/components'
 import { parse, type ParseError } from 'jsonc-parser'
 import { useState } from 'react'
 import { useEditorI18n as useI18n } from './i18n'
@@ -30,7 +30,7 @@ export function ManualNodesEditor({ readOnly, draft, nodes: assignedNodes, updat
     return undefined
   }
   const nodeTable = <Table<EditorNode> rowKey="id" dataSource={nodes} pagination={false}
-    columns={[{ title: t('common.name'), dataIndex: 'label', render: label => <span className="break-all">{label}</span> }]}
+    columns={[{ title: t('common.name'), dataIndex: 'label', sorter: (left, right) => compareText(left.label, right.label), render: label => <span className="break-all">{label}</span> }]}
     rowSelection={{ selectedRowKeys: draft.selectedCustomNodeIds, getCheckboxProps: () => ({ disabled: readOnly }), onChange: keys => {
       if (!readOnly) update({ selectedCustomNodeIds: nodeIds.filter(id => keys.includes(id)) })
     } }}

@@ -10,6 +10,7 @@ import { Checkbox } from "./Checkbox";
 import { DragHandle, useDnd } from "./dnd";
 import { Empty } from "./Empty";
 import { Pagination } from "./Pagination";
+import { resolveColumnSorter } from "./sort";
 import type { TableColumn, TableProps } from "./Table.types";
 import { colKey, getKey, renderRows } from "./TableRows";
 import { cn } from "./utils";
@@ -217,7 +218,7 @@ export function Table<T = Record<string, unknown>>({
           onReorder(arr);
         }
       : undefined,
-    disabled: sortDisabled || !onReorder,
+    disabled: sortDisabled || !onReorder || sortState !== null,
   });
 
   const dndMergedOnRow = onReorder
@@ -239,7 +240,7 @@ export function Table<T = Record<string, unknown>>({
         width: 40,
         render: (_: unknown, __: T, idx: number) => (
           <DragHandle
-            disabled={sortDisabled || dnd.isPending}
+            disabled={sortDisabled || dnd.isPending || sortState !== null}
             isDragging={dnd.isDragging}
             {...dnd.getHandleProps(idx)}
           />
@@ -315,7 +316,8 @@ export function Table<T = Record<string, unknown>>({
               )}
               {effectiveColumns.map((col, ci) => {
                 const sortKey = String(colKey(col, ci));
-                const isSortable = typeof col.sorter === "function";
+                const sorter = resolveColumnSorter(col);
+                const isSortable = Boolean(sorter);
                 const isActiveSorted = isSortable && sortState?.key === sortKey;
                 const ariaSort = isSortable ? (isActiveSorted ? (sortState.dir === "asc" ? "ascending" : "descending") : "none") : undefined;
                 return (
@@ -342,23 +344,14 @@ export function Table<T = Record<string, unknown>>({
                         "border-r border-[var(--border)] last:border-r-0",
                     )}
                     onClick={
-                      isSortable
-                        ? () =>
-                            handleSortClick(
-                              sortKey,
-                              col.sorter as (a: T, b: T) => number,
-                            )
-                        : undefined
+                      sorter ? () => handleSortClick(sortKey, sorter) : undefined
                     }
                     onKeyDown={
-                      isSortable
+                      sorter
                         ? (event) => {
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
-                              handleSortClick(
-                                sortKey,
-                                col.sorter as (a: T, b: T) => number,
-                              );
+                              handleSortClick(sortKey, sorter);
                             }
                           }
                         : undefined

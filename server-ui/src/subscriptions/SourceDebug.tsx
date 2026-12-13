@@ -1,5 +1,5 @@
 import type { ModalLifecycleProps } from '../use-modal-state'
-import { Button, Collapse, Field, Modal, Select, Spinner, Table, ToneBadge, Tooltip } from '@acme/components'
+import { Button, Collapse, Field, Modal, Select, Spinner, Table, ToneBadge, Tooltip, compareText } from '@acme/components'
 import { useEffect, useRef, useState } from 'react'
 import { proxyApi, type SubscriptionProxy } from '../proxies/api'
 import { subscriptionApi } from './api'
@@ -90,9 +90,9 @@ export function SourceDebug({ open, afterOpenChange, source, saved, onClose }: {
           ...(result.decoded.length ? [{ key: 'decoded', label: t('sourceDebug.decoded', { count: number(result.decoded.length) }), children: <DiagnosticValue value={result.decoded} /> }] : []),
         ]} />
         <Table rowKey={(_, index) => String(index)} dataSource={result.nodes} pagination={false} size="small" scroll={{ x: 600 }} columns={[
-          { title: t('common.name'), width: 260, minWidth: 260, ellipsis: true, render: (_, node) => <Tooltip title={node.name}><span className="block truncate">{node.name}</span></Tooltip> },
-          { title: t('common.protocol'), width: 110, minWidth: 110, render: (_, node) => <span className="whitespace-nowrap">{node.type}</span> },
-          { title: t('common.server'), width: 220, minWidth: 220, ellipsis: true, render: (_, node) => <Tooltip title={`${node.server}:${node.port}`}><span className="block truncate font-mono text-xs">{node.server}:{node.port}</span></Tooltip> },
+          { title: t('common.name'), width: 260, minWidth: 260, ellipsis: true, sorter: (left, right) => compareText(left.name, right.name), render: (_, node) => <Tooltip title={node.name}><span className="block truncate">{node.name}</span></Tooltip> },
+          { title: t('common.protocol'), width: 110, minWidth: 110, sorter: (left, right) => compareText(left.type, right.type), render: (_, node) => <span className="whitespace-nowrap">{node.type}</span> },
+          { title: t('common.server'), width: 220, minWidth: 220, ellipsis: true, sorter: (left, right) => compareText(left.server, right.server) || left.port - right.port, render: (_, node) => <Tooltip title={`${node.server}:${node.port}`}><span className="block truncate font-mono text-xs">{node.server}:{node.port}</span></Tooltip> },
         ]} locale={{ emptyText: t('common.noData') }} />
       </> : null}
     </div>

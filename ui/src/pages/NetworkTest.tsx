@@ -101,6 +101,7 @@ function GeneralNetworkTest() {
       title: t('details'),
       dataIndex: 'detail',
       minWidth: 220,
+      sorter: (left, right) => compareText(left.detail, right.detail),
       render: (value) => report.isError ? <span className="text-red-600 dark:text-red-400">{report.error instanceof Error ? report.error.message : t('operationFailed')}</span> : value ? <span className="text-red-600 dark:text-red-400">{value}</span> : <span className="text-[var(--muted)]">-</span>,
     },
   ], [report.data, report.error, report.isError, report.isFetching, t])

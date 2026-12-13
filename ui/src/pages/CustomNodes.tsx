@@ -9,6 +9,7 @@ import { useIsMobile } from '../hooks'
 import { useI18n } from '../lib/i18n'
 import { parseJSONC } from '../lib/jsonc'
 import { useSession } from '../lib/session'
+import { compareNumber, compareText } from '../lib/sort'
 import type { CustomNode, SubscriptionCatalogResponse, SubscriptionProfile } from '../lib/types'
 import { Badge, Button, Card, EmptyState, Field, Input, PageTitle } from '../components/ui'
 
@@ -66,12 +67,17 @@ export function CustomNodes() {
   const finishEditorClose = (open: boolean) => {
     if (!open) setEditorTarget(null)
   }
+  const nodeSubscriptions = (node: CustomNode) =>
+    catalog.data?.profiles
+      .filter((profile) => profile.custom_node_ids.includes(node.id))
+      .map((profile) => profile.name || t('defaultSubscriptionSet'))
+      .join(', ') || ''
   const columns: Array<TableColumn<CustomNode>> = [
-    { title: t('profileName'), dataIndex: 'name', render: (value) => <span className="font-medium">{value}</span> },
-    { title: t('type'), key: 'type', render: (_value, node) => <Badge>{String(node.proxy.type || '')}</Badge> },
-    { title: t('host'), key: 'host', render: (_value, node) => <span className="font-mono text-xs">{String(node.proxy.server || '')}:{String(node.proxy.port || '')}</span> },
-    { title: 'ID', dataIndex: 'id', render: (value) => <span className="font-mono text-xs text-[var(--muted)]">{value}</span> },
-    { title: t('subscriptionSets'), key: 'subscriptions', render: (_value, node) => <span>{catalog.data?.profiles.filter((profile) => profile.custom_node_ids.includes(node.id)).map((profile) => profile.name || t('defaultSubscriptionSet')).join(', ') || '—'}</span> },
+    { title: t('profileName'), dataIndex: 'name', sorter: (left, right) => compareText(left.name, right.name), render: (value) => <span className="font-medium">{value}</span> },
+    { title: t('type'), key: 'type', sorter: (left, right) => compareText(left.proxy.type, right.proxy.type), render: (_value, node) => <Badge>{String(node.proxy.type || '')}</Badge> },
+    { title: t('host'), key: 'host', sorter: (left, right) => compareText(left.proxy.server, right.proxy.server) || compareNumber(left.proxy.port, right.proxy.port), render: (_value, node) => <span className="font-mono text-xs">{String(node.proxy.server || '')}:{String(node.proxy.port || '')}</span> },
+    { title: 'ID', dataIndex: 'id', sorter: (left, right) => compareText(left.id, right.id), render: (value) => <span className="font-mono text-xs text-[var(--muted)]">{value}</span> },
+    { title: t('subscriptionSets'), key: 'subscriptions', sorter: (left, right) => compareText(nodeSubscriptions(left), nodeSubscriptions(right)), render: (_value, node) => <span>{nodeSubscriptions(node) || '—'}</span> },
     { title: '', key: 'actions', width: 112, render: (_value, node) => <div className="flex justify-end gap-1"><Button size="icon" variant="ghost" title={t('editNode')} disabled={!catalog.data || catalog.isError} onClick={() => openEditor(node)}><Pencil size={15} /></Button><Button size="icon" variant="ghost" title={t('remove')} onClick={() => remove.mutate(node.id)}><Trash2 size={15} /></Button></div> },
   ]
   return <div className="space-y-5">

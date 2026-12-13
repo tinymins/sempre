@@ -1,4 +1,4 @@
-import { Button, Card, EmptyState, PageTitle, Popconfirm, Table, Tooltip, useToast } from '@acme/components'
+import { Button, Card, EmptyState, PageTitle, Popconfirm, Table, Tooltip, compareDate, compareText, useToast } from '@acme/components'
 import { BarChart3, Edit3, Eye, Link2, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -228,6 +228,8 @@ export function SubscriptionPage() {
               width: 255,
               minWidth: 255,
               ellipsis: true,
+              sorter: (left, right) =>
+                compareText(left.remark || t('configs.unnamed'), right.remark || t('configs.unnamed')),
               render: (_, item) => (
                 <Tooltip title={item.remark || t('configs.unnamed')}>
                   <button
@@ -245,6 +247,7 @@ export function SubscriptionPage() {
               width: 160,
               minWidth: 160,
               ellipsis: true,
+              sorter: (left, right) => compareText(left.creator.name, right.creator.name),
               render: (_, item) => (
                 <Tooltip title={item.creator.name}>
                   <span className="block truncate text-[var(--muted)]">{item.creator.name}</span>
@@ -256,6 +259,7 @@ export function SubscriptionPage() {
               width: 125,
               minWidth: 125,
               className: 'whitespace-nowrap tabular-nums',
+              sorter: (left, right) => left.cachedNodeCount - right.cachedNodeCount,
               render: (_, item) => number(item.cachedNodeCount),
             },
             {
@@ -263,6 +267,7 @@ export function SubscriptionPage() {
               width: 110,
               minWidth: 110,
               className: 'whitespace-nowrap tabular-nums',
+              sorter: (left, right) => left.accessCount - right.accessCount,
               render: (_, item) => number(item.accessCount),
             },
             {
@@ -270,6 +275,7 @@ export function SubscriptionPage() {
               width: 180,
               minWidth: 180,
               className: 'whitespace-nowrap text-[var(--muted)] tabular-nums',
+              sorter: (left, right) => compareDate(left.updatedAt, right.updatedAt),
               render: (_, item) => date(item.updatedAt),
             },
             {

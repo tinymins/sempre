@@ -1,4 +1,4 @@
-import { Button, Card, Field, Input, Select, Spinner, Table } from '@acme/components'
+import { Button, Card, Field, Input, Select, Spinner, Table, compareText } from '@acme/components'
 import { Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useI18n } from '../i18n/provider'
@@ -47,6 +47,12 @@ export function RelayEgressPanel() {
       ...current,
       hostRules: current.hostRules.map((item) => (item.id === rule.id ? { ...item, host } : item)),
     }))
+  }
+
+  const outboundLabel = (outbound: RelayOutbound) => {
+    if (outbound.type === 'system') return t('proxies.system')
+    if (outbound.type === 'direct') return t('relay.direct')
+    return form?.availableProxies.find((proxy) => proxy.id === outbound.proxyId)?.name ?? t('proxies.unavailable')
   }
 
   const select = (outbound: RelayOutbound, onChange: (outbound: RelayOutbound) => void, label: string) => {
@@ -132,6 +138,8 @@ export function RelayEgressPanel() {
                 {
                   title: t('relay.host'),
                   minWidth: 220,
+                  sorter: (left, right) =>
+                    compareText(hostDrafts[left.id] ?? left.host, hostDrafts[right.id] ?? right.host),
                   render: (_, rule) => (
                     <Input
                       aria-label={`${t('relay.host')} ${rule.host || t('relay.hostPlaceholder')}`}
@@ -146,6 +154,7 @@ export function RelayEgressPanel() {
                 {
                   title: t('relay.outbound'),
                   width: 240,
+                  sorter: (left, right) => compareText(outboundLabel(left.outbound), outboundLabel(right.outbound)),
                   render: (_, rule) =>
                     select(
                       rule.outbound,

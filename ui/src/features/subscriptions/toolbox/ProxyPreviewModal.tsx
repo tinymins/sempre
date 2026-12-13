@@ -24,6 +24,17 @@ import {
   typeColorMap,
 } from "./ProxyPreviewContent";
 
+const nodeTransport = (raw?: Record<string, unknown>) =>
+  [
+    typeof raw?.network === "string" ? raw.network.toUpperCase() : "",
+    raw?.tls ? "TLS" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+const nodeSecret = (raw?: Record<string, unknown>) =>
+  String(raw?.uuid || raw?.password || raw?.["auth-str"] || "");
+
 const ProxyPreviewModal = forwardRef<ProxyPreviewModalRef>((_, ref) => {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -133,7 +144,10 @@ const ProxyPreviewModal = forwardRef<ProxyPreviewModalRef>((_, ref) => {
     },
     {
       title: t("proxy.preview.transport"),
+      key: "transport",
       dataIndex: "raw",
+      sorter: (left, right) =>
+        compareText(nodeTransport(left.raw), nodeTransport(right.raw)),
       width: 120,
       align: "center",
       render: (raw: Record<string, unknown>) => {
@@ -150,7 +164,10 @@ const ProxyPreviewModal = forwardRef<ProxyPreviewModalRef>((_, ref) => {
     },
     {
       title: t("proxy.preview.secret"),
+      key: "secret",
       dataIndex: "raw",
+      sorter: (left, right) =>
+        compareText(nodeSecret(left.raw), nodeSecret(right.raw)),
       width: 180,
       render: (raw: Record<string, unknown>, record) => {
         const secret = (raw?.uuid || raw?.password || raw?.["auth-str"]) as

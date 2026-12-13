@@ -9,6 +9,8 @@ import {
   Table,
   ToneBadge,
   Tooltip,
+  compareDate,
+  compareText,
   useToast,
 } from '@acme/components'
 import { KeyRound, Plus, Trash2 } from 'lucide-react'
@@ -16,6 +18,12 @@ import { useEffect, useState } from 'react'
 import { useI18n } from '../i18n/provider'
 import { useModalState } from '../use-modal-state'
 import { adminApi, type AdminUser } from './admin-api'
+
+const roleOrder: Record<AdminUser['role'], number> = {
+  user: 0,
+  admin: 1,
+  superadmin: 2,
+}
 
 export function AdminUsersPanel({ currentUserId, canManage }: { currentUserId: string; canManage: boolean }) {
   const { t, date } = useI18n()
@@ -159,6 +167,7 @@ export function AdminUsersPanel({ currentUserId, canManage }: { currentUserId: s
             width: 180,
             minWidth: 180,
             ellipsis: true,
+            sorter: (left, right) => compareText(left.name, right.name),
             render: (_, item) => (
               <Tooltip title={item.name}>
                 <span className="block truncate font-medium">{item.name}</span>
@@ -170,6 +179,7 @@ export function AdminUsersPanel({ currentUserId, canManage }: { currentUserId: s
             width: 260,
             minWidth: 260,
             ellipsis: true,
+            sorter: (left, right) => compareText(left.email, right.email),
             render: (_, item) => (
               <Tooltip title={item.email}>
                 <span className="block truncate text-[var(--muted)]">{item.email}</span>
@@ -181,6 +191,7 @@ export function AdminUsersPanel({ currentUserId, canManage }: { currentUserId: s
             width: 170,
             minWidth: 170,
             className: 'whitespace-nowrap',
+            sorter: (left, right) => roleOrder[left.role] - roleOrder[right.role],
             render: (_, item) =>
               canManage && item.id !== currentUserId && item.role !== 'superadmin' ? (
                 <Select
@@ -202,6 +213,7 @@ export function AdminUsersPanel({ currentUserId, canManage }: { currentUserId: s
             width: 180,
             minWidth: 180,
             className: 'whitespace-nowrap text-[var(--muted)] tabular-nums',
+            sorter: (left, right) => compareDate(left.lastLoginAt, right.lastLoginAt),
             render: (_, item) => (item.lastLoginAt ? date(item.lastLoginAt) : '—'),
           },
           {

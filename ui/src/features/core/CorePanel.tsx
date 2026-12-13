@@ -72,9 +72,9 @@ export function CorePanel() {
     { title: '', key: 'actions', width: 192, render: (_value, item) => { const selected = isSelectedCore(cores.data, item); return <div className="flex justify-end gap-2">{selected ? <Button size="small" disabled>{t('currentUse')}</Button> : <Button size="small" onClick={() => action.mutate({ operation: 'use', value: item.reference })}>{t('use')}</Button>}<Button size="icon" variant="ghost" title={t('remove')} disabled={selected} onClick={() => action.mutate({ operation: 'remove', value: item.reference })}><Trash2 size={15} /></Button></div> } },
   ]
   const taskColumns: Array<TableColumn<CoreDownloadTask>> = [
-    { title: t('reference'), dataIndex: 'reference', render: (value) => <span className="font-mono text-xs">{value}</span> },
-    { title: t('status'), dataIndex: 'stage', width: 150, render: (_value, item) => <Badge tone={taskTone(item)}>{taskStage(item, t)}</Badge> },
-    { title: t('downloadProgress'), key: 'progress', width: 360, render: (_value, item) => <DownloadProgress task={item} /> },
+    { title: t('reference'), dataIndex: 'reference', sorter: (left, right) => compareText(left.reference, right.reference), render: (value) => <span className="font-mono text-xs">{value}</span> },
+    { title: t('status'), dataIndex: 'stage', width: 150, sorter: (left, right) => compareText(taskStage(left, t), taskStage(right, t)), render: (_value, item) => <Badge tone={taskTone(item)}>{taskStage(item, t)}</Badge> },
+    { title: t('downloadProgress'), key: 'progress', width: 360, sorter: (left, right) => taskProgress(left) - taskProgress(right) || left.downloaded_bytes - right.downloaded_bytes, render: (_value, item) => <DownloadProgress task={item} /> },
     { title: '', key: 'actions', width: 130, render: (_value, item) => item.state === 'running' ? <Button size="small" variant="danger" onClick={() => setCancelTask(item)}><X size={14} />{t('cancelDownload')}</Button> : <Button size="small" onClick={() => removeTask.mutate(item.id)}>{t('clearDownload')}</Button> },
   ]
   const busy = task?.state === 'running' || download.isPending
@@ -94,6 +94,10 @@ export function CorePanel() {
     <Table<CoreInstallation> className="mt-3" rowKey="reference" loading={cores.isLoading} pagination={false} columns={installedColumns} dataSource={cores.data?.installed || []} scroll={{ x: 820 }} />
     {cancelTask ? <ConfirmDialog open title={t('cancelDownloadTitle')} detail={t('cancelDownloadDetail')} confirmLabel={t('cancelDownload')} cancelLabel={t('cancel')} pending={removeTask.isPending} onCancel={() => setCancelTask(null)} onConfirm={() => removeTask.mutate(cancelTask.id)} /> : null}
   </Card>
+}
+
+function taskProgress(task: CoreDownloadTask) {
+  return task.total_bytes > 0 ? task.downloaded_bytes / task.total_bytes : 0
 }
 
 function DownloadProgress({ task }: { task: CoreDownloadTask }) {

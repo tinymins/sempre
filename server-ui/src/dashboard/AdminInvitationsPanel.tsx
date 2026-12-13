@@ -1,4 +1,4 @@
-import { Button, Card, Field, InputNumber, Popconfirm, Table, ToneBadge, Tooltip, useToast } from '@acme/components'
+import { Button, Card, Field, InputNumber, Popconfirm, Table, ToneBadge, Tooltip, compareText, useToast } from '@acme/components'
 import { Copy, Link2, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useI18n } from '../i18n/provider'
@@ -9,6 +9,16 @@ function inviteUrl(code: string): string {
   url.searchParams.set('invite', code)
   url.hash = '/subscriptions'
   return url.toString()
+}
+
+function invitationStatusRank(item: Invitation): number {
+  if (item.usedAt) return 2
+  if (item.expiresAt && new Date(item.expiresAt).getTime() <= Date.now()) return 1
+  return 0
+}
+
+function invitationExpiresTime(item: Invitation): number {
+  return item.expiresAt ? new Date(item.expiresAt).valueOf() : Number.POSITIVE_INFINITY
 }
 
 export function AdminInvitationsPanel() {
@@ -106,6 +116,7 @@ export function AdminInvitationsPanel() {
             title: t('admin.inviteCode'),
             minWidth: 240,
             ellipsis: true,
+            sorter: (left, right) => compareText(left.code, right.code),
             render: (_, item) => (
               <Tooltip title={item.code}>
                 <span className="block truncate font-mono text-xs">{item.code}</span>
@@ -116,6 +127,7 @@ export function AdminInvitationsPanel() {
             title: t('common.status'),
             width: 140,
             className: 'whitespace-nowrap',
+            sorter: (left, right) => invitationStatusRank(left) - invitationStatusRank(right),
             render: (_, item) => {
               const expired = Boolean(item.expiresAt && new Date(item.expiresAt).getTime() <= Date.now())
               return item.usedAt ? (
@@ -131,6 +143,7 @@ export function AdminInvitationsPanel() {
             title: t('admin.expiresAt'),
             width: 190,
             className: 'whitespace-nowrap text-[var(--muted)] tabular-nums',
+            sorter: (left, right) => invitationExpiresTime(left) - invitationExpiresTime(right),
             render: (_, item) => (item.expiresAt ? date(item.expiresAt) : t('common.unlimited')),
           },
           {

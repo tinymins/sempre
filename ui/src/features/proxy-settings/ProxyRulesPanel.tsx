@@ -6,6 +6,7 @@ import { Button, Field, Input } from '../../components/ui'
 import { api } from '../../lib/api'
 import { useI18n } from '../../lib/i18n'
 import { useSession } from '../../lib/session'
+import { compareText } from '../../lib/sort'
 import { fetchProxiesKey, type FetchProxySummary, type ResourceHostRule, type ResourceOutbound, type ResourceRules, type ResourceRulesTest } from './useFetchProxies'
 
 const rulesKey = ['fetch-proxies', 'rules']
@@ -41,6 +42,11 @@ export function ProxyRulesPanel({ proxies }: { proxies: FetchProxySummary[] }) {
   })
   const current = rules.data
   const busy = save.isPending || test.isPending
+  const outboundLabel = (outbound: ResourceOutbound) => {
+    if (outbound.type === 'system') return label('系统（默认路径）', 'System (default path)')
+    if (outbound.type === 'direct') return label('直连', 'Direct')
+    return proxies.find((proxy) => proxy.id === outbound.proxy_id)?.name ?? label('代理不可用', 'Proxy unavailable')
+  }
   const outboundSelect = (outbound: ResourceOutbound, name: string, onChange: (outbound: ResourceOutbound) => void) => {
     const options = [
       { value: 'system', label: label('系统（默认路径）', 'System (default path)') },
@@ -60,8 +66,8 @@ export function ProxyRulesPanel({ proxies }: { proxies: FetchProxySummary[] }) {
     changeRules({ host_rules: [...current!.host_rules, { host, outbound: { type: 'direct' } }] })
   }
   const columns: Array<TableColumn<ResourceHostRule & { index: number }>> = [
-    { title: label('主机名', 'Host'), key: 'host', render: (_value, rule) => <Input aria-label={label('主机名', 'Host')} disabled={busy} value={drafts[rule.index] ?? rule.host} onChange={(event) => setDrafts((items) => ({ ...items, [rule.index]: event.target.value }))} onBlur={() => { const draft = drafts[rule.index]; if (draft !== undefined && draft.trim().toLowerCase() !== rule.host) changeRule(rule.index, { host: draft }) }} /> },
-    { title: label('出口', 'Outbound'), key: 'outbound', width: 240, render: (_value, rule) => outboundSelect(rule.outbound, label('出口', 'Outbound'), (outbound) => changeRule(rule.index, { outbound })) },
+    { title: label('主机名', 'Host'), key: 'host', sorter: (left, right) => compareText(drafts[left.index] ?? left.host, drafts[right.index] ?? right.host), render: (_value, rule) => <Input aria-label={label('主机名', 'Host')} disabled={busy} value={drafts[rule.index] ?? rule.host} onChange={(event) => setDrafts((items) => ({ ...items, [rule.index]: event.target.value }))} onBlur={() => { const draft = drafts[rule.index]; if (draft !== undefined && draft.trim().toLowerCase() !== rule.host) changeRule(rule.index, { host: draft }) }} /> },
+    { title: label('出口', 'Outbound'), key: 'outbound', width: 240, sorter: (left, right) => compareText(outboundLabel(left.outbound), outboundLabel(right.outbound)), render: (_value, rule) => outboundSelect(rule.outbound, label('出口', 'Outbound'), (outbound) => changeRule(rule.index, { outbound })) },
     { title: '', key: 'actions', width: 60, render: (_value, rule) => <Button variant="ghost" title={label('删除', 'Delete')} aria-label={label('删除', 'Delete')} disabled={busy} onClick={() => changeRules({ host_rules: current!.host_rules.filter((_item, position) => position !== rule.index) })}><Trash2 size={15} /></Button> },
   ]
   if (!current) return <p className="p-4 text-sm text-[var(--muted)]">{rules.error?.message ?? label('正在加载…', 'Loading…')}</p>

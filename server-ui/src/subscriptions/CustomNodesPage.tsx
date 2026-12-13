@@ -1,5 +1,5 @@
 import { useModalState } from '../use-modal-state'
-import { Button, Card, EmptyState, PageTitle, Popconfirm, Table, ToneBadge, Tooltip, useToast } from '@acme/components'
+import { Button, Card, EmptyState, PageTitle, Popconfirm, Table, ToneBadge, Tooltip, compareText, useToast } from '@acme/components'
 import { Edit3, Plus, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { subscriptionApi } from './api'
@@ -61,11 +61,11 @@ export function CustomNodesPage({ currentUserId }: { currentUserId: string }) {
     </PageTitle>
     {error ? <Card><p role="alert" className="text-sm text-red-600">{error}</p><Button size="small" className="mt-2" onClick={() => void loadNodes()}>{t('common.retry')}</Button></Card> : null}
     <Table<CustomNode> rowKey="id" dataSource={nodes} loading={loading} pagination={false} scroll={{ x: 930 }} columns={[
-      { title: t('common.node'), width: 200, minWidth: 200, ellipsis: true, render: (_, node) => <Tooltip title={node.name}><span className="block truncate font-medium">{node.name}</span></Tooltip> },
-      { title: t('common.protocol'), width: 110, minWidth: 110, className: 'whitespace-nowrap', render: (_, node) => <ToneBadge>{node.proxyType}</ToneBadge> },
-      { title: t('common.server'), width: 230, minWidth: 230, ellipsis: true, render: (_, node) => <Tooltip title={`${node.server}:${node.port}`}><span className="block truncate font-mono text-xs">{node.server}:{node.port}</span></Tooltip> },
-      { title: t('nodes.creator'), width: 160, minWidth: 160, ellipsis: true, render: (_, node) => <Tooltip title={node.creator.name}><span className="block truncate">{node.creator.name}</span></Tooltip> },
-      { title: t('nodes.assignedConfigs'), width: 130, minWidth: 130, className: 'whitespace-nowrap tabular-nums', render: (_, node) => number(node.assignments.length) },
+      { title: t('common.node'), width: 200, minWidth: 200, ellipsis: true, sorter: (left, right) => compareText(left.name, right.name), render: (_, node) => <Tooltip title={node.name}><span className="block truncate font-medium">{node.name}</span></Tooltip> },
+      { title: t('common.protocol'), width: 110, minWidth: 110, className: 'whitespace-nowrap', sorter: (left, right) => compareText(left.proxyType, right.proxyType), render: (_, node) => <ToneBadge>{node.proxyType}</ToneBadge> },
+      { title: t('common.server'), width: 230, minWidth: 230, ellipsis: true, sorter: (left, right) => compareText(left.server, right.server) || left.port - right.port, render: (_, node) => <Tooltip title={`${node.server}:${node.port}`}><span className="block truncate font-mono text-xs">{node.server}:{node.port}</span></Tooltip> },
+      { title: t('nodes.creator'), width: 160, minWidth: 160, ellipsis: true, sorter: (left, right) => compareText(left.creator.name, right.creator.name), render: (_, node) => <Tooltip title={node.creator.name}><span className="block truncate">{node.creator.name}</span></Tooltip> },
+      { title: t('nodes.assignedConfigs'), width: 130, minWidth: 130, className: 'whitespace-nowrap tabular-nums', sorter: (left, right) => left.assignments.length - right.assignments.length, render: (_, node) => number(node.assignments.length) },
       { title: t('common.actions'), width: 100, minWidth: 100, className: 'whitespace-nowrap', render: (_, node) => <div className="flex gap-1">{node.canEdit ? <Button size="small" variant="ghost" icon={<Edit3 size={14} />} aria-label={`${t('common.edit')} ${node.name}`} onClick={() => setEditing(node.id)} /> : null}{node.canManageAuthorization ? <Popconfirm title={t('nodes.deleteTitle')} description={t('nodes.deleteHint')} okText={t('common.delete')} cancelText={t('common.cancel')} onConfirm={() => remove(node.id)} okType="danger"><Button size="small" variant="ghost" danger icon={<Trash2 size={14} />} aria-label={`${t('common.delete')} ${node.name}`} /></Popconfirm> : null}</div> },
     ]} locale={{ emptyText: <EmptyState className="border-0" title={t('nodes.empty')} action={<Button onClick={() => setEditing(null)} icon={<Plus size={15} />}>{t('nodes.new')}</Button>} /> }} />
     {editing !== undefined ? <CustomNodeEditor {...editorModal} nodeId={editing} currentUserId={currentUserId} users={users} subscriptions={subscriptions} usersError={usersError} subscriptionsError={subscriptionsError} retryUsers={loadUsers} retrySubscriptions={loadSubscriptions} onClose={closeEditor} onSaved={() => { closeEditor(); void loadNodes() }} /> : null}
