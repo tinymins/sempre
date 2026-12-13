@@ -49,10 +49,10 @@ export function ProxySettings() {
     { title: label('来源', 'Source'), key: 'source', width: 130, sorter: (left, right) => compareText(sourceLabel(left), sourceLabel(right)), render: (_value, item) => sourceLabel(item) },
     { title: label('引用', 'Used by'), dataIndex: 'reference_count', key: 'reference_count', width: 80, sorter: (left, right) => left.reference_count - right.reference_count },
     {
-      title: label('操作', 'Actions'), key: 'actions', width: 170, render: (_value, item) => <div className="flex items-center gap-1">
-        <Button variant="ghost" title={label('测试', 'Test')} aria-label={label('测试', 'Test')} disabled={!item.enabled || test.isPending} onClick={() => test.mutate(item.id)}><Zap size={15} /></Button>
-        <Button variant="ghost" title={label('编辑', 'Edit')} aria-label={label('编辑', 'Edit')} onClick={() => open.mutate(item.id)}><Pencil size={15} /></Button>
-        <Popconfirm title={label('删除这个代理？', 'Delete this proxy?')} onConfirm={() => remove.mutate(item.id)}><Button variant="ghost" title={label('删除', 'Delete')} aria-label={label('删除', 'Delete')}><Trash2 size={15} /></Button></Popconfirm>
+      title: label('操作', 'Actions'), key: 'actions', width: 140, render: (_value, item) => <div className="flex items-center gap-1">
+        <Button size="small" variant="ghost" title={label('测试', 'Test')} aria-label={label('测试', 'Test')} disabled={!item.enabled || test.isPending} onClick={() => test.mutate(item.id)}><Zap size={14} /></Button>
+        <Button size="small" variant="ghost" title={label('编辑', 'Edit')} aria-label={label('编辑', 'Edit')} onClick={() => open.mutate(item.id)}><Pencil size={14} /></Button>
+        <Popconfirm title={label('删除这个代理？', 'Delete this proxy?')} onConfirm={() => remove.mutate(item.id)}><Button size="small" variant="ghost" title={label('删除', 'Delete')} aria-label={label('删除', 'Delete')}><Trash2 size={14} /></Button></Popconfirm>
       </div>,
     },
   ]
@@ -61,7 +61,7 @@ export function ProxySettings() {
       <Button onClick={() => setEditing({ id: null, input: EMPTY })}><Plus size={16} />{label('新增代理', 'Add proxy')}</Button>
     </PageTitle>
     <Tabs destroyInactiveTabPane activeKey={tab} onChange={setTab} items={[
-      { key: 'nodes', label: label('代理节点', 'Proxy nodes'), icon: <Network size={16} />, children: <Table<FetchProxySummary> size="small" rowKey="id" loading={proxies.isLoading} dataSource={proxies.data?.items ?? []} columns={columns} pagination={false} scroll={{ x: 680 }} /> },
+      { key: 'nodes', label: label('代理节点', 'Proxy nodes'), icon: <Network size={16} />, children: <Table<FetchProxySummary> rowKey="id" loading={proxies.isLoading} dataSource={proxies.data?.items ?? []} columns={columns} pagination={false} scroll={{ x: 680 }} /> },
       { key: 'rules', label: label('代理规则', 'Proxy rules'), icon: <ListFilter size={16} />, children: <ProxyRulesPanel proxies={proxies.data?.items ?? []} /> },
     ]} />
     {editing ? <ProxyEditor key={editing.id ?? 'new'} id={editing.id} initial={editing.input} label={label} onClose={() => setEditing(null)} onSaved={refresh} /> : null}

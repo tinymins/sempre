@@ -278,8 +278,6 @@ const ProxyPreviewModal = forwardRef<ProxyPreviewModalRef>((_, ref) => {
                 rowKey={(record, idx) =>
                   `${record.sourceIndex}-${record.server}-${record.port}-${idx}`
                 }
-                size="small"
-                bordered
                 columns={columns}
                 dataSource={nodes}
                 rowClassName={(record) => (record.filtered ? "opacity-60" : "")}

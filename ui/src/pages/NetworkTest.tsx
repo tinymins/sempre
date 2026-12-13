@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Activity, CheckCircle2, Clock3, Globe2, RefreshCw, XCircle } from 'lucide-react'
-import { Button, Card, Empty, Table, Tag, type TableColumn } from '@acme/components'
+import { Button, Card, Empty, Table, Tag, Tooltip, type TableColumn } from '@acme/components'
 import { api } from '../lib/api'
 import { useI18n } from '../lib/i18n'
 import { useSession } from '../lib/session'
@@ -56,14 +56,16 @@ function GeneralNetworkTest() {
     {
       title: t('networkTarget'),
       key: 'target',
-      minWidth: 190,
+      minWidth: 240,
+      ellipsis: true,
       sorter: (left, right) => compareText(left.name, right.name),
-      render: (_value, record) => <div className="min-w-0"><div className="flex items-center gap-2"><span className="font-medium">{record.name}</span><Tag color={record.region === 'domestic' ? 'green' : 'blue'} bordered={false}>{record.region === 'domestic' ? t('domestic') : t('foreign')}</Tag></div><p className="mt-1 truncate text-xs text-[var(--muted)]" title={record.url}>{record.url}</p></div>,
+      render: (_value, record) => <Tooltip title={record.url}><div className="flex min-w-0 items-center gap-2"><span className="shrink-0 font-medium">{record.name}</span><Tag className="shrink-0" color={record.region === 'domestic' ? 'green' : 'blue'} bordered={false}>{record.region === 'domestic' ? t('domestic') : t('foreign')}</Tag><span className="truncate text-xs text-[var(--muted)]">{record.url}</span></div></Tooltip>,
     },
     {
       title: t('localDnsResult'),
       key: 'dns',
       width: 240,
+      ellipsis: true,
       sorter: (left, right) => compareText(left.dns_answers?.map((answer) => answer.address).join(','), right.dns_answers?.map((answer) => answer.address).join(',')),
       render: (_value, record) => report.isFetching && !report.data ? '-' : <LocalDnsResult result={record} />,
     },
@@ -80,7 +82,11 @@ function GeneralNetworkTest() {
       width: 170,
       align: 'right',
       sorter: (left, right) => compareNumber(left.response_latency_ms, right.response_latency_ms),
-      render: (_value, record) => !report.data ? '—' : <div className="tabular-nums"><p className="font-medium">{record.response_latency_ms === undefined ? '—' : `${record.response_latency_ms} ms`}</p><p className="mt-1 text-xs text-[var(--muted)]">{t('firstRequestDuration')} {record.latency_ms >= 1000 ? `${(record.latency_ms / 1000).toFixed(2)} s` : `${record.latency_ms} ms`}</p></div>,
+      render: (_value, record) => {
+        if (!report.data) return '—'
+        const firstDuration = record.latency_ms >= 1000 ? `${(record.latency_ms / 1000).toFixed(2)} s` : `${record.latency_ms} ms`
+        return <Tooltip title={`${t('firstRequestDuration')} ${firstDuration}`}><span className="whitespace-nowrap tabular-nums"><span className="font-medium">{record.response_latency_ms === undefined ? '—' : `${record.response_latency_ms} ms`}</span><span className="ml-1 text-xs text-[var(--muted)]">/ {firstDuration}</span></span></Tooltip>
+      },
     },
     {
       title: 'HTTP',
@@ -94,6 +100,7 @@ function GeneralNetworkTest() {
       title: t('ipAddress'),
       dataIndex: 'ip',
       width: 280,
+      ellipsis: true,
       sorter: (left, right) => compareText(left.ip, right.ip),
       render: (_value, record) => report.isFetching && !report.data ? '-' : <IpAddress result={record} />,
     },
@@ -101,8 +108,12 @@ function GeneralNetworkTest() {
       title: t('details'),
       dataIndex: 'detail',
       minWidth: 220,
+      ellipsis: true,
       sorter: (left, right) => compareText(left.detail, right.detail),
-      render: (value) => report.isError ? <span className="text-red-600 dark:text-red-400">{report.error instanceof Error ? report.error.message : t('operationFailed')}</span> : value ? <span className="text-red-600 dark:text-red-400">{value}</span> : <span className="text-[var(--muted)]">-</span>,
+      render: (value) => {
+        const message = report.isError ? (report.error instanceof Error ? report.error.message : t('operationFailed')) : value ? String(value) : ''
+        return message ? <Tooltip title={message}><span className="block truncate text-red-600 dark:text-red-400">{message}</span></Tooltip> : <span className="text-[var(--muted)]">-</span>
+      },
     },
   ], [report.data, report.error, report.isError, report.isFetching, t])
 
@@ -132,15 +143,18 @@ function GeneralNetworkTest() {
 
 function LocalDnsResult({ result }: { result: NetworkTestRow }) {
   if (!result.dns_answers?.length) {
-    return result.dns_error ? <span className="text-red-600 dark:text-red-400">{result.dns_error}</span> : '-'
+    return result.dns_error ? <Tooltip title={result.dns_error}><span className="block truncate text-red-600 dark:text-red-400">{result.dns_error}</span></Tooltip> : '-'
   }
-  return <div className="space-y-1">{result.dns_answers.map((answer) => <div key={answer.address} className="flex items-center gap-2"><span className="min-w-0 truncate font-medium tabular-nums" title={answer.address}>{answer.address}</span><Tag size="small" color={answer.fake_ip ? 'warning' : 'success'} bordered={false}>{answer.fake_ip ? 'Fake-IP' : 'Real-IP'}</Tag></div>)}</div>
+  const primary = result.dns_answers[0]
+  const extra = result.dns_answers.length - 1
+  const summary = result.dns_answers.map((answer) => `${answer.address} (${answer.fake_ip ? 'Fake-IP' : 'Real-IP'})`).join(', ')
+  return <Tooltip title={summary}><div className="flex min-w-0 items-center gap-1.5"><span className="min-w-0 truncate font-medium tabular-nums">{primary.address}</span><Tag className="shrink-0" size="small" color={primary.fake_ip ? 'warning' : 'success'} bordered={false}>{primary.fake_ip ? 'Fake-IP' : 'Real-IP'}</Tag>{extra > 0 ? <span className="shrink-0 text-xs text-[var(--muted)]">+{extra}</span> : null}</div></Tooltip>
 }
 
 function IpAddress({ result }: { result: NetworkTestResult }) {
   if (!result.ip) return '-'
   const metadata = formatIpMetadata(result.ip_metadata)
-  return <div className="min-w-0"><p className="font-medium tabular-nums">{result.ip}</p>{metadata ? <p className="mt-1 truncate text-xs text-[var(--muted)]" title={metadata}>{metadata}</p> : null}</div>
+  return <Tooltip title={metadata ? `${result.ip} · ${metadata}` : result.ip}><div className="flex min-w-0 items-center gap-2"><span className="shrink-0 font-medium tabular-nums">{result.ip}</span>{metadata ? <span className="truncate text-xs text-[var(--muted)]">{metadata}</span> : null}</div></Tooltip>
 }
 
 function formatIpMetadata(metadata?: IpMetadata) {

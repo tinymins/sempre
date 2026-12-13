@@ -332,7 +332,7 @@ export function Table<T = Record<string, unknown>>({
                       isActiveSorted && "!text-[var(--accent-text)]",
                       col.align === "center" && "text-center",
                       col.align === "right" && "text-right",
-                      virtual &&
+                      (virtual || Boolean(scroll?.y)) &&
                         "sticky top-0 z-[1] bg-[var(--background)]",
                       !virtual && col.fixed === "left" && "sticky left-0 z-10",
                       !virtual &&

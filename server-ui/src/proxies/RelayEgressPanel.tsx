@@ -128,7 +128,6 @@ export function RelayEgressPanel() {
               </Button>
             </div>
             <Table<RelayDraft['hostRules'][number]>
-              size="small"
               rowKey="id"
               dataSource={form.hostRules}
               pagination={false}

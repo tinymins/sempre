@@ -114,7 +114,6 @@ export const ProxyNodesPanel = forwardRef<
       {error ? <p role="alert" className="text-sm text-red-600">{error}</p> : null}
       {items !== null && !configured ? <Alert type="warning" showIcon message={t('proxies.notConfigured')} /> : null}
       <Table<ProxyRow>
-        size="small"
         rowKey="id"
         loading={items === null && !error}
         dataSource={[{ id: 'system', builtin: true }, ...(items ?? [])]}

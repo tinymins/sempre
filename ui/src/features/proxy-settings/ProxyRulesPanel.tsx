@@ -68,7 +68,7 @@ export function ProxyRulesPanel({ proxies }: { proxies: FetchProxySummary[] }) {
   const columns: Array<TableColumn<ResourceHostRule & { index: number }>> = [
     { title: label('主机名', 'Host'), key: 'host', sorter: (left, right) => compareText(drafts[left.index] ?? left.host, drafts[right.index] ?? right.host), render: (_value, rule) => <Input aria-label={label('主机名', 'Host')} disabled={busy} value={drafts[rule.index] ?? rule.host} onChange={(event) => setDrafts((items) => ({ ...items, [rule.index]: event.target.value }))} onBlur={() => { const draft = drafts[rule.index]; if (draft !== undefined && draft.trim().toLowerCase() !== rule.host) changeRule(rule.index, { host: draft }) }} /> },
     { title: label('出口', 'Outbound'), key: 'outbound', width: 240, sorter: (left, right) => compareText(outboundLabel(left.outbound), outboundLabel(right.outbound)), render: (_value, rule) => outboundSelect(rule.outbound, label('出口', 'Outbound'), (outbound) => changeRule(rule.index, { outbound })) },
-    { title: '', key: 'actions', width: 60, render: (_value, rule) => <Button variant="ghost" title={label('删除', 'Delete')} aria-label={label('删除', 'Delete')} disabled={busy} onClick={() => changeRules({ host_rules: current!.host_rules.filter((_item, position) => position !== rule.index) })}><Trash2 size={15} /></Button> },
+    { title: '', key: 'actions', width: 60, render: (_value, rule) => <Button size="small" variant="ghost" title={label('删除', 'Delete')} aria-label={label('删除', 'Delete')} disabled={busy} onClick={() => changeRules({ host_rules: current!.host_rules.filter((_item, position) => position !== rule.index) })}><Trash2 size={14} /></Button> },
   ]
   if (!current) return <p className="p-4 text-sm text-[var(--muted)]">{rules.error?.message ?? label('正在加载…', 'Loading…')}</p>
   const result = test.data
@@ -80,7 +80,7 @@ export function ProxyRulesPanel({ proxies }: { proxies: FetchProxySummary[] }) {
         <div><h2 className="text-sm font-semibold">{label('按主机覆盖', 'Host overrides')}</h2><p className="mt-1 text-xs text-[var(--muted)]">{label('精确匹配主机名，不包含子域名。', 'Matches the exact hostname, not its subdomains.')}</p></div>
         <Button disabled={busy || blankRow} onClick={() => setBlankRow(true)}><Plus size={16} />{label('添加规则', 'Add rule')}</Button>
       </div>
-      <Table<ResourceHostRule & { index: number }> size="small" rowKey="index" dataSource={current.host_rules.map((rule, index) => ({ ...rule, index }))} columns={columns} pagination={false} scroll={{ x: 560 }} />
+      <Table<ResourceHostRule & { index: number }> rowKey="index" dataSource={current.host_rules.map((rule, index) => ({ ...rule, index }))} columns={columns} pagination={false} scroll={{ x: 560 }} />
       {blankRow ? <div className="flex gap-2"><Input autoFocus aria-label={label('新主机名', 'New host')} placeholder="raw.githubusercontent.com" value={blankHost} onChange={(event) => setBlankHost(event.target.value)} onBlur={commitBlank} /><Button variant="ghost" onClick={() => { setBlankRow(false); setBlankHost('') }}>{label('取消', 'Cancel')}</Button></div> : null}
     </section>
     <section className="space-y-3 border-t border-[var(--border)] pt-4">
