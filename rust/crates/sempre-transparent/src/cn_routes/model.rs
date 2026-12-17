@@ -14,6 +14,12 @@ pub struct Intent {
     pub intranet_exclusions: Option<Vec<String>>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Uplink {
+    pub interface: String,
+    pub gateway: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub(crate) struct Endpoint {
     pub interface: String,

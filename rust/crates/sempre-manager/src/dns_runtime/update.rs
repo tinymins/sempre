@@ -1,9 +1,40 @@
 use sempre_dns::DnsConfig;
 
 use super::DnsFrontendRuntime;
-use crate::{DnsSettings, ManagerError};
+use crate::{DnsSettings, Manager, ManagerError, ValidationRunner, VersionRunner};
 
 impl DnsFrontendRuntime {
+    pub(crate) async fn binds_outbound_interfaces(&self) -> bool {
+        self.running
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|current| current.plan.bind_outbound_interfaces)
+    }
+
+    pub(crate) async fn update_outbound_interfaces(
+        &self,
+        interfaces: [Option<String>; 2],
+    ) -> Result<bool, ManagerError> {
+        if interfaces.iter().all(Option::is_none) {
+            return Ok(false);
+        }
+        let mut running = self.running.lock().await;
+        let Some(current) = running.as_mut() else {
+            return Ok(false);
+        };
+        if !current.plan.bind_outbound_interfaces
+            || current.plan.config.outbound_interfaces == interfaces
+        {
+            return Ok(false);
+        }
+        let mut config = current.plan.config.clone();
+        config.outbound_interfaces = interfaces;
+        current.service.update(config.clone())?;
+        current.plan.config = config;
+        Ok(true)
+    }
+
     pub(crate) async fn update_upstreams(&self, upstreams: &[String]) -> Result<(), ManagerError> {
         let mut running = self.running.lock().await;
         if let Some(current) = running.as_mut() {
@@ -71,5 +102,40 @@ impl DnsFrontendRuntime {
             .clone_from(&config.local_upstreams);
         current.plan.config = config;
         Ok(())
+    }
+}
+
+impl<R: VersionRunner + ValidationRunner> Manager<R> {
+    pub(crate) async fn sync_dns_outbound_interfaces(&self) {
+        if !self.dns_frontend.binds_outbound_interfaces().await {
+            return;
+        }
+        let interfaces = match self.transparent.cn_outbound_interfaces().await {
+            Ok(interfaces) => interfaces,
+            Err(error) => {
+                self.log_supervisor(&format!("DNS outbound interface refresh failed: {error}"));
+                return;
+            }
+        };
+        self.apply_dns_outbound_interfaces(interfaces).await;
+    }
+
+    pub(crate) async fn apply_dns_outbound_interfaces(&self, interfaces: [Option<String>; 2]) {
+        match self
+            .dns_frontend
+            .update_outbound_interfaces(interfaces.clone())
+            .await
+        {
+            Ok(true) => self.log_supervisor(&format!(
+                "DNS outbound interfaces updated: v4={}, v6={}",
+                interfaces[0].as_deref().unwrap_or("none"),
+                interfaces[1].as_deref().unwrap_or("none"),
+            )),
+            Ok(false) => {}
+            Err(error) => {
+                self.dns_frontend.record_failure(&error);
+                self.log_supervisor(&format!("DNS outbound interface update failed: {error}"));
+            }
+        }
     }
 }

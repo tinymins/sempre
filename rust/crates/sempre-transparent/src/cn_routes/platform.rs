@@ -12,18 +12,29 @@ use macos as native;
 #[cfg(target_os = "windows")]
 use windows as native;
 
-use super::model::{Endpoint, Route, invalid};
+use super::model::{Endpoint, Route, Uplink, invalid};
 use crate::{TransparentError, command};
+
+pub(super) async fn uplinks(
+    runner: &dyn command::Runner,
+) -> Result<[Option<Uplink>; 2], TransparentError> {
+    let mut result = [None, None];
+    for uplink in native::uplinks(runner).await? {
+        let index = usize::from(uplink.gateway.contains(':'));
+        result[index] = Some(Uplink {
+            interface: uplink.interface,
+            gateway: uplink.gateway,
+        });
+    }
+    Ok(result)
+}
 
 pub(super) async fn outbound_interfaces(
     runner: &dyn command::Runner,
 ) -> Result<[Option<String>; 2], TransparentError> {
-    let mut result = [None, None];
-    for uplink in native::uplinks(runner).await? {
-        let index = usize::from(uplink.gateway.contains(':'));
-        result[index] = Some(uplink.interface);
-    }
-    Ok(result)
+    Ok(uplinks(runner)
+        .await?
+        .map(|uplink| uplink.map(|uplink| uplink.interface)))
 }
 
 pub(super) async fn discover(

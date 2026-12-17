@@ -15,7 +15,7 @@ use std::{
 use tokio::sync::{Mutex, watch};
 
 use crate::{TransparentError, command};
-pub use model::Intent as CnRouteIntent;
+pub use model::{Intent as CnRouteIntent, Uplink as CnUplink};
 pub fn normalize_cn_prefixes(prefixes: &[String]) -> Result<Vec<String>, TransparentError> {
     model::normalize(prefixes)
 }
@@ -35,6 +35,12 @@ pub struct CnRouteReport {
     pub expected: usize,
     pub added: usize,
     pub removed: usize,
+}
+
+pub(crate) async fn uplinks(
+    runner: &dyn command::Runner,
+) -> Result<[Option<CnUplink>; 2], TransparentError> {
+    platform::uplinks(runner).await
 }
 
 pub(crate) async fn outbound_interfaces(

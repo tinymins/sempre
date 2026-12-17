@@ -21,7 +21,9 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub use capture::{CaptureController, CaptureIntent, CaptureSettings, parse_cidrs};
-pub use cn_routes::{CnRouteIntent, CnRouteProgress, CnRouteReport, normalize_cn_prefixes};
+pub use cn_routes::{
+    CnRouteIntent, CnRouteProgress, CnRouteReport, CnUplink, normalize_cn_prefixes,
+};
 pub use host::Controller;
 pub use route_events::RouteEvents;
 

@@ -64,6 +64,7 @@ fn plan(hash: &str, port: u16, local: String, remote: String) -> DnsFrontendPlan
             &sempre_dns::DomesticDomainPolicy::default(),
         )
         .expect("config"),
+        bind_outbound_interfaces: false,
         fakeip_enabled: true,
         fakeip_ranges: vec!["198.18.0.0/15".parse::<IpNet>().expect("range")],
         core_upstream: remote,
@@ -140,6 +141,73 @@ async fn rule_updates_resolve_tunnel_servers_through_direct_upstreams() {
     assert_eq!(
         answer.addresses,
         ["192.0.2.44".parse::<IpAddr>().expect("IP")]
+    );
+    local_task.await.expect("local responder");
+    runtime.stop().await;
+}
+
+#[tokio::test]
+async fn outbound_interfaces_hot_update_only_when_cn_binding_is_active() {
+    let (local, local_task) = answering_upstream(1, [223, 5, 5, 5]).await;
+    let dead = UdpSocket::bind("127.0.0.1:0").await.expect("dead port");
+    let remote = dead.local_addr().expect("dead address").to_string();
+    drop(dead);
+    let port = frontend_port().await;
+    let mut initial = plan("first", port, local, remote);
+    let runtime = DnsFrontendRuntime::new(Arc::new(TestPolicy), None);
+    runtime
+        .prepare(Some(&initial))
+        .await
+        .expect("prepare frontend");
+    assert!(
+        !runtime
+            .update_outbound_interfaces([Some("en0".into()), None])
+            .await
+            .expect("ignored when unbound")
+    );
+
+    initial.bind_outbound_interfaces = true;
+    initial.config.outbound_interfaces = [Some("en0".into()), None];
+    runtime
+        .activate_core(Some(&initial))
+        .await
+        .expect("activate CN binding");
+    assert!(
+        !runtime
+            .update_outbound_interfaces([None, None])
+            .await
+            .expect("offline transient ignored")
+    );
+    assert!(
+        !runtime
+            .update_outbound_interfaces([Some("en0".into()), None])
+            .await
+            .expect("unchanged interface ignored")
+    );
+    assert!(
+        runtime
+            .update_outbound_interfaces([Some("en7".into()), Some("en7".into())])
+            .await
+            .expect("updated egress interfaces")
+    );
+    assert_eq!(
+        runtime
+            .running
+            .lock()
+            .await
+            .as_ref()
+            .expect("running")
+            .plan
+            .config
+            .outbound_interfaces,
+        [Some("en7".into()), Some("en7".into())]
+    );
+    let domestic = probe_dns(&format!("127.0.0.1:{port}"), "baidu.com", "A")
+        .await
+        .expect("domestic response after interface swap");
+    assert_eq!(
+        domestic.addresses,
+        ["223.5.5.5".parse::<IpAddr>().expect("IP")]
     );
     local_task.await.expect("local responder");
     runtime.stop().await;

@@ -33,6 +33,7 @@ struct RunningFrontend {
 pub(crate) struct DnsFrontendPlan {
     pub(crate) deployment_hash: String,
     pub(crate) config: DnsConfig,
+    pub(crate) bind_outbound_interfaces: bool,
     fakeip_enabled: bool,
     fakeip_ranges: Vec<IpNet>,
     core_upstream: String,
@@ -177,6 +178,7 @@ impl DnsFrontendRuntime {
         let current = running.as_mut().expect("started DNS frontend");
         if current.plan.deployment_hash != plan.deployment_hash
             || current.plan.config != plan.config
+            || current.plan.bind_outbound_interfaces != plan.bind_outbound_interfaces
         {
             current.service.update(plan.config.clone())?;
             current.plan = plan.clone();
@@ -243,6 +245,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
             &self.tunnels.read()?,
         )?;
         if sempre_converter::cn_pre_routing(&profile) {
+            plan.bind_outbound_interfaces = true;
             match self.transparent.cn_outbound_interfaces().await {
                 Ok(interfaces) => plan.config.outbound_interfaces = interfaces,
                 Err(error) => self
@@ -341,6 +344,7 @@ impl DnsFrontendPlan {
             core_upstream: config.remote_upstream.clone(),
             original_upstreams: original_upstreams.to_vec(),
             config,
+            bind_outbound_interfaces: false,
             fakeip_enabled: policy.fakeip_enabled,
             fakeip_ranges,
         })

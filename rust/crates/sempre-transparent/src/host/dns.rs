@@ -31,6 +31,9 @@ impl Controller {
         )?;
         Ok(())
     }
+    pub async fn cn_uplinks(&self) -> Result<[Option<crate::CnUplink>; 2], TransparentError> {
+        crate::cn_routes::uplinks(self.runner.as_ref()).await
+    }
     pub async fn cn_outbound_interfaces(&self) -> Result<[Option<String>; 2], TransparentError> {
         crate::cn_routes::outbound_interfaces(self.runner.as_ref()).await
     }

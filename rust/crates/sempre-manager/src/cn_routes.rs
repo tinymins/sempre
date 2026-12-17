@@ -171,6 +171,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
         };
         let mut intent = initial.clone();
         let mut hash = String::new();
+        self.sync_dns_outbound_interfaces().await;
         loop {
             // Event driven: an idle host never wakes this loop.
             let changed = tokio::select! {
@@ -186,6 +187,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
             }
             let result = async {
                 let _gate = self.runtime_rules_gate.lock().await;
+                self.sync_dns_outbound_interfaces().await;
                 let content = fs::read(&source.path)
                     .map_err(|e| ManagerError::io("read live CN snapshot", e))?;
                 let current = format!("{:x}", Sha256::digest(&content));
