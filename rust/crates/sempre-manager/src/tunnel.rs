@@ -31,7 +31,12 @@ impl<R: VersionRunner> Manager<R> {
             while !*shutdown.borrow() && shutdown.changed().await.is_ok() {}
             return Ok(());
         }
-        Ok(Arc::clone(&self.tunnels).run(shutdown).await?)
+        let egress_shutdown = shutdown.clone();
+        let ((), result) = tokio::join!(
+            self.monitor_tunnel_egress(egress_shutdown),
+            Arc::clone(&self.tunnels).run(shutdown),
+        );
+        Ok(result?)
     }
 }
 

@@ -1,7 +1,7 @@
 use sempre_dns::DnsConfig;
 
 use super::DnsFrontendRuntime;
-use crate::{DnsSettings, Manager, ManagerError, ValidationRunner, VersionRunner};
+use crate::{DnsSettings, Manager, ManagerError, VersionRunner};
 
 impl DnsFrontendRuntime {
     pub(crate) async fn binds_outbound_interfaces(&self) -> bool {
@@ -105,7 +105,7 @@ impl DnsFrontendRuntime {
     }
 }
 
-impl<R: VersionRunner + ValidationRunner> Manager<R> {
+impl<R: VersionRunner> Manager<R> {
     pub(crate) async fn sync_dns_outbound_interfaces(&self) {
         if !self.dns_frontend.binds_outbound_interfaces().await {
             return;

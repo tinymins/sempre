@@ -1,3 +1,6 @@
+#[path = "reconnect.rs"]
+mod reconnect;
+
 use std::{
     collections::BTreeMap,
     fs,

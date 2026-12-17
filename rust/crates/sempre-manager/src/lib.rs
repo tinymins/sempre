@@ -53,6 +53,7 @@ mod subscription_tools;
 mod supervisor;
 mod system_core;
 mod tunnel;
+mod tunnel_egress;
 mod update;
 
 use sempre_artifact::{Downloader, GithubClient};

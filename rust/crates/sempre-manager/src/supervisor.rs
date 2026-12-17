@@ -285,7 +285,9 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
     fn remove_control(&self) {
         let _ = fs::remove_file(&self.store.layout().core_control);
     }
+}
 
+impl<R> Manager<R> {
     pub(crate) fn log_supervisor(&self, message: &str) {
         self.startup_tasks.runtime_log("supervisor", message);
         let line = format!("{} {message}\n", Utc::now().to_rfc3339());
