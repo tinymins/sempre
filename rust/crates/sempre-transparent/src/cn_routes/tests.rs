@@ -136,7 +136,6 @@ pub(super) fn intent() -> Intent {
         tun_addresses: vec!["172.19.0.1/30".into()],
         capture_prefixes: Vec::new(),
         intranet_exclusions: None,
-        outbound_interfaces: [Some("en0".into()), None],
     }
 }
 

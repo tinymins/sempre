@@ -12,7 +12,6 @@ pub struct Intent {
     pub tun_addresses: Vec<String>,
     pub capture_prefixes: Vec<String>,
     pub intranet_exclusions: Option<Vec<String>>,
-    pub outbound_interfaces: [Option<String>; 2],
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]

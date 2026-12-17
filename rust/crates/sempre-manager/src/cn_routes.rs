@@ -60,19 +60,11 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
         transparent: &mut sempre_transparent::Plan,
     ) -> Result<(), ManagerError> {
         if let Some(source) = source {
-            let interfaces = match self.transparent.cn_outbound_interfaces().await {
-                Ok(interfaces) => interfaces,
-                Err(error) => {
-                    self.log_supervisor(&format!("read CN egress interfaces failed: {error}"));
-                    [None, None]
-                }
-            };
             configure(
                 binary,
                 runtime,
                 source,
                 transparent,
-                interfaces,
                 self.network_settings.read().cn_routing_mode == crate::CnRoutingMode::DirectRoute,
                 {
                     let settings = self.network_settings.read();
@@ -236,7 +228,6 @@ pub(crate) async fn configure(
     runtime: &Path,
     source: &Source,
     transparent: &mut sempre_transparent::Plan,
-    outbound_interfaces: [Option<String>; 2],
     direct: bool,
     intranet_proxy: bool,
 ) -> Result<(), ManagerError> {
@@ -307,10 +298,10 @@ pub(crate) async fn configure(
     if !direct {
         sempre_converter::apply_cn_proxy(&mut document)?;
     }
-    // Bound core sockets must use the original physical default, never TUN.
-    if let Some(interface) = outbound_interfaces.iter().flatten().next() {
-        document["route"]["auto_detect_interface"] = json!(false);
-        document["route"]["default_interface"] = json!(interface);
+    // Keep native default-interface detection so core sockets follow physical egress switches.
+    document["route"]["auto_detect_interface"] = json!(true);
+    if let Some(route) = document["route"].as_object_mut() {
+        route.remove("default_interface");
     }
     if cfg!(target_os = "linux") {
         document["route"]["default_mark"] = json!(sempre_transparent::BYPASS_MARK);
@@ -327,7 +318,6 @@ pub(crate) async fn configure(
         tun_addresses,
         capture_prefixes,
         intranet_exclusions,
-        outbound_interfaces,
     });
     Ok(())
 }
@@ -429,4 +419,67 @@ fn parse_prefixes(bytes: &[u8]) -> Result<Vec<String>, ManagerError> {
 
 fn invalid(message: impl Into<String>) -> ManagerError {
     ManagerError::InvalidOperation(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn configure_preserves_native_auto_detect_interface_without_static_egress() {
+        let directory = tempfile::tempdir().expect("directory");
+        let runtime = directory.path().join("config.json");
+        let source = super::Source {
+            path: directory.path().join("cn.json"),
+            binary: false,
+        };
+        std::fs::write(
+            &source.path,
+            br#"{"version":3,"rules":[{"ip_cidr":["223.5.5.0/24"]}]}"#,
+        )
+        .expect("rules");
+        let config = json!({
+            "inbounds": [{
+                "type": "tun",
+                "tag": "tun-in",
+                "address": ["172.19.0.1/30"],
+                "auto_route": true,
+                "auto_redirect": true,
+                "strict_route": true,
+                "route_address": ["10.8.0.0/16"]
+            }],
+            "route": {
+                "auto_detect_interface": false,
+                "default_interface": "en0"
+            }
+        });
+        std::fs::write(&runtime, config.to_string()).expect("runtime");
+        let mut plan = sempre_transparent::Plan::default();
+        super::configure(
+            std::path::Path::new("unused"),
+            &runtime,
+            &source,
+            &mut plan,
+            true,
+            false,
+        )
+        .await
+        .expect("configure");
+        let result: Value =
+            serde_json::from_slice(&std::fs::read(&runtime).expect("read")).expect("JSON");
+        let tun = &result["inbounds"][0];
+        assert_eq!(tun["auto_route"], false);
+        assert_eq!(tun["auto_redirect"], false);
+        assert_eq!(tun["strict_route"], false);
+        assert_eq!(result["route"]["auto_detect_interface"], true);
+        assert!(result["route"].get("default_interface").is_none());
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                result["route"]["default_mark"],
+                json!(sempre_transparent::BYPASS_MARK)
+            );
+        }
+        let intent = plan.cn_routes.expect("intent");
+        assert_eq!(intent.capture_prefixes, ["10.8.0.0/16"]);
+    }
 }
