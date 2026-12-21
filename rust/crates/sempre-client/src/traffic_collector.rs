@@ -104,6 +104,23 @@ const RETRY_MAX: Duration = Duration::from_secs(30);
 pub(crate) async fn run(
     store: Arc<TrafficStore>,
     control_path: PathBuf,
+    history_path: PathBuf,
+    storage_ceiling: Option<u64>,
+    shutdown: watch::Receiver<bool>,
+) {
+    // A shutdown during import must still wait for the buffered samples to be merged.
+    tokio::join!(
+        store.initialize(history_path, storage_ceiling),
+        collect(&store, control_path, shutdown),
+    );
+    if let Err(error) = store.blocking(TrafficStore::flush).await {
+        warn!(%error, "failed to flush traffic history during shutdown");
+    }
+}
+
+async fn collect(
+    store: &Arc<TrafficStore>,
+    control_path: PathBuf,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut accumulator = Accumulator::default();
@@ -112,7 +129,7 @@ pub(crate) async fn run(
     flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let Ok(client) = sempre_core_control::Client::from_file(&control_path) else {
-            if retry_or_shutdown(&store, &mut shutdown, &mut retry).await {
+            if retry_or_shutdown(store, &mut shutdown, &mut retry).await {
                 return;
             }
             continue;
@@ -121,14 +138,13 @@ pub(crate) async fn run(
             result = client.stream("connections") => result,
             result = shutdown.changed() => {
                 if result.is_err() || *shutdown.borrow() {
-                    flush_shutdown(&store).await;
                     return;
                 }
                 continue;
             }
         };
         let Ok(mut stream) = connection else {
-            if retry_or_shutdown(&store, &mut shutdown, &mut retry).await {
+            if retry_or_shutdown(store, &mut shutdown, &mut retry).await {
                 return;
             }
             continue;
@@ -138,7 +154,6 @@ pub(crate) async fn run(
             tokio::select! {
                 result = shutdown.changed() => {
                     if result.is_err() || *shutdown.borrow() {
-                        flush_shutdown(&store).await;
                         return;
                     }
                 }
@@ -152,10 +167,10 @@ pub(crate) async fn run(
                     }
                     Err(_) => break,
                 },
-                _ = flush.tick() => maintain_store(&store).await,
+                _ = flush.tick() => maintain_store(store).await,
             }
         }
-        if retry_or_shutdown(&store, &mut shutdown, &mut retry).await {
+        if retry_or_shutdown(store, &mut shutdown, &mut retry).await {
             return;
         }
     }
@@ -170,14 +185,7 @@ async fn retry_or_shutdown(
     let delay = *retry;
     *retry = (delay * 2).min(RETRY_MAX);
     tokio::select! {
-        result = shutdown.changed() => {
-            if result.is_err() || *shutdown.borrow() {
-                flush_shutdown(store).await;
-                true
-            } else {
-                false
-            }
-        }
+        result = shutdown.changed() => result.is_err() || *shutdown.borrow(),
         () = tokio::time::sleep(delay) => {
             maintain_store(store).await;
             false
@@ -192,11 +200,5 @@ async fn maintain_store(store: &Arc<TrafficStore>) {
         .await
     {
         warn!(%error, "failed to rotate or persist traffic history");
-    }
-}
-
-async fn flush_shutdown(store: &Arc<TrafficStore>) {
-    if let Err(error) = store.blocking(TrafficStore::flush).await {
-        warn!(%error, "failed to flush traffic history during shutdown");
     }
 }

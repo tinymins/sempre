@@ -43,10 +43,6 @@ pub(crate) async fn run_with_layout(
     }
     let web = WebConfigStore::new(&layout.web_config);
     let config = web.initialize_for_host(layout.openwrt)?;
-    let traffic = Arc::new(crate::traffic_history::TrafficStore::open_with_ceiling(
-        &layout.traffic_history,
-        layout.openwrt.then_some(OPENWRT_TRAFFIC_CEILING),
-    )?);
     let listen = listen_override.map_or(config.listen, |value| vec![value.into()]);
     let listeners = listener::bind(&listen).await?;
     let endpoint = listener::Endpoint::from_addresses(listeners.addresses())?;
@@ -62,7 +58,7 @@ pub(crate) async fn run_with_layout(
     let mut app_state = api::AppState::new(
         Arc::clone(&manager),
         web.clone(),
-        traffic,
+        Arc::new(crate::traffic_history::TrafficStore::initializing()),
         daemon_endpoint.token.clone(),
         bind.clone(),
         local_url.clone(),
@@ -99,7 +95,6 @@ pub(crate) async fn run_with_layout(
     let scheduler_manager = Arc::clone(&manager);
     let tunnel_manager = Arc::clone(&manager);
     let traffic_store = Arc::clone(&state.traffic);
-    let traffic_control = layout.core_control.clone();
     let scheduler_shutdown = shutdown_receiver.clone();
     let supervisor = tokio::spawn(async move {
         supervisor_manager.run_supervisor(shutdown_receiver).await?;
@@ -118,7 +113,14 @@ pub(crate) async fn run_with_layout(
     });
     let traffic_shutdown = shutdown_sender.subscribe();
     let traffic = tokio::spawn(async move {
-        crate::traffic_collector::run(traffic_store, traffic_control, traffic_shutdown).await;
+        crate::traffic_collector::run(
+            traffic_store,
+            layout.core_control,
+            layout.traffic_history,
+            layout.openwrt.then_some(OPENWRT_TRAFFIC_CEILING),
+            traffic_shutdown,
+        )
+        .await;
         Ok(())
     });
 

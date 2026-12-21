@@ -94,8 +94,6 @@ pub(crate) enum ClientError {
     #[error(transparent)]
     Ui(#[from] sempre_ui::UiError),
     #[error(transparent)]
-    TrafficHistory(#[from] traffic_history::TrafficError),
-    #[error(transparent)]
     Service(#[from] sempre_service::ServiceError),
     #[error(transparent)]
     LocalApi(#[from] local_api::Error),

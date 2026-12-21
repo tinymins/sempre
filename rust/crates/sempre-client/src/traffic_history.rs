@@ -24,7 +24,9 @@ use crate::{
 };
 
 mod segments;
+mod startup;
 use segments::Segments;
+use startup::StoreState;
 const SETTINGS_FILE: &str = "settings.json";
 mod legacy;
 
@@ -43,6 +45,10 @@ pub(crate) enum TrafficError {
         "retaining the complete traffic history needs {required} bytes, exceeding the {limit}-byte limit; the original JSON is intact"
     )]
     ImportBudget { required: u64, limit: u64 },
+    #[error("traffic history is initializing")]
+    Initializing,
+    #[error("traffic history initialization failed: {0}")]
+    InitializationFailed(String),
     #[error("traffic history lock is poisoned")]
     Lock,
     #[error("unsupported traffic history schema {0}")]
@@ -118,7 +124,7 @@ fn write_settings(root: &Path, settings: &TrafficSettings) -> Result<(), Traffic
 }
 
 pub(crate) struct TrafficStore {
-    inner: Mutex<Inner>,
+    state: Mutex<StoreState>,
 }
 
 #[derive(Debug, Serialize)]
@@ -135,8 +141,8 @@ pub(crate) struct TrafficHistory {
     totals: Vec<TrafficTotal>,
 }
 
+#[cfg(test)]
 impl TrafficStore {
-    #[cfg(test)]
     pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self, TrafficError> {
         Self::open_with_ceiling(path, None)
     }
@@ -145,7 +151,15 @@ impl TrafficStore {
         path: impl AsRef<Path>,
         storage_ceiling: Option<u64>,
     ) -> Result<Self, TrafficError> {
-        let root = path.as_ref();
+        let inner = Inner::open(path.as_ref(), storage_ceiling)?;
+        Ok(Self {
+            state: Mutex::new(StoreState::Ready(Box::new(inner))),
+        })
+    }
+}
+
+impl Inner {
+    fn open(root: &Path, storage_ceiling: Option<u64>) -> Result<Self, TrafficError> {
         legacy::prepare(root, &root.with_extension("json"), storage_ceiling)?;
         let segments = Segments::open(root)?;
         let bytes = match std::fs::read(root.join(SETTINGS_FILE)) {
@@ -160,22 +174,27 @@ impl TrafficStore {
         let settings = serde_json::from_slice(&bytes)?;
         traffic_rotation::validate(&settings)?;
         Ok(Self {
-            inner: Mutex::new(Inner {
-                segments,
-                ceiling: storage_ceiling,
-                settings: capped(settings, storage_ceiling),
-                settings_len: bytes.len() as u64,
-                pending: HashMap::new(),
-                last_persist: Instant::now(),
-            }),
+            segments,
+            ceiling: storage_ceiling,
+            settings: capped(settings, storage_ceiling),
+            settings_len: bytes.len() as u64,
+            pending: HashMap::new(),
+            last_persist: Instant::now(),
         })
     }
+}
 
+impl TrafficStore {
     pub(crate) fn record(&self, time: i64, deltas: Vec<TrafficDelta>) -> Result<(), TrafficError> {
         if deltas.is_empty() {
             return Ok(());
         }
-        let mut inner = self.lock()?;
+        let mut state = self.lock()?;
+        let pending = match &mut *state {
+            StoreState::Initializing(buffer) => buffer,
+            StoreState::Ready(inner) => &mut inner.pending,
+            StoreState::Failed(_) => return Ok(()),
+        };
         let time = time - time.rem_euclid(BUCKET_MILLIS);
         for delta in deltas {
             let key = RecordKey {
@@ -183,7 +202,7 @@ impl TrafficStore {
                 dimension: delta.dimension,
                 label: delta.label,
             };
-            let entry = inner.pending.entry(key).or_default();
+            let entry = pending.entry(key).or_default();
             entry.add(Totals {
                 download: delta.download,
                 upload: delta.upload,
@@ -198,10 +217,11 @@ impl TrafficStore {
         dimension: TrafficDimension,
         now: i64,
     ) -> Result<TrafficHistory, TrafficError> {
-        let inner = self.lock()?;
+        let mut state = self.lock()?;
+        let inner = state.ready()?;
         let since = traffic_rotation::summary_cutoff(&inner.settings, now)
             .map_or(since, |cutoff| since.max(cutoff));
-        summarize(&inner, since, None, dimension, now)
+        summarize(inner, since, None, dimension, now)
     }
 
     pub(crate) fn history_range(
@@ -211,7 +231,7 @@ impl TrafficStore {
         dimension: TrafficDimension,
     ) -> Result<TrafficHistory, TrafficError> {
         summarize(
-            &*self.lock()?,
+            self.lock()?.ready()?,
             since,
             until,
             dimension,
@@ -224,8 +244,9 @@ impl TrafficStore {
         settings: TrafficSettings,
         now: i64,
     ) -> Result<(), TrafficError> {
+        let mut state = self.lock()?;
+        let inner = state.ready()?;
         traffic_rotation::validate(&settings)?;
-        let mut inner = self.lock()?;
         // Commit the old policy's cutoff before a wider retention policy
         // can make the expired portion of a shared segment visible again.
         let cutoff = traffic_rotation::storage_cutoff(&inner.settings, now).unwrap_or(i64::MIN);
@@ -238,11 +259,12 @@ impl TrafficStore {
         inner.settings = settings;
         inner.settings_len = data.len() as u64;
         inner.segments.settings_replaced()?;
-        persist(&mut inner, now)
+        persist(inner, now)
     }
 
     pub(crate) fn clear(&self) -> Result<(), TrafficError> {
-        let mut inner = self.lock()?;
+        let mut state = self.lock()?;
+        let inner = state.ready()?;
         let result = inner.segments.clear();
         if inner.segments.empty() {
             // Cursor publication precedes unlink. A cleanup error must not
@@ -253,14 +275,14 @@ impl TrafficStore {
     }
 
     pub(crate) fn flush(&self) -> Result<(), TrafficError> {
-        let mut inner = self.lock()?;
-        persist(&mut inner, Utc::now().timestamp_millis())
+        persist(self.lock()?.ready()?, Utc::now().timestamp_millis())
     }
 
     pub(crate) fn maintain(&self, now: i64) -> Result<(), TrafficError> {
-        let mut inner = self.lock()?;
-        if inner.last_persist.elapsed() >= PERSIST_INTERVAL {
-            persist(&mut inner, now)?;
+        if let StoreState::Ready(inner) = &mut *self.lock()?
+            && inner.last_persist.elapsed() >= PERSIST_INTERVAL
+        {
+            persist(inner, now)?;
         }
         Ok(())
     }
@@ -273,8 +295,8 @@ impl TrafficStore {
         tokio::task::spawn_blocking(move || operation(&store)).await?
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, Inner>, TrafficError> {
-        self.inner.lock().map_err(|_| TrafficError::Lock)
+    fn lock(&self) -> Result<MutexGuard<'_, StoreState>, TrafficError> {
+        self.state.lock().map_err(|_| TrafficError::Lock)
     }
 }
 
@@ -438,9 +460,11 @@ fn result(value: Result<TrafficHistory, TrafficError>) -> Response {
 }
 
 fn internal_error(error: &TrafficError) -> Response {
-    api::api_error(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "TRAFFIC_HISTORY_ERROR",
-        error.to_string(),
-    )
+    let status = match error {
+        TrafficError::Initializing | TrafficError::InitializationFailed(_) => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    api::api_error(status, "TRAFFIC_HISTORY_ERROR", error.to_string())
 }
