@@ -40,7 +40,6 @@ impl DnsSettings {
         let rule_sets = self.routing_rule_sets()?;
         for rule_set in rule_sets
             .iter()
-            .filter(|rule_set| !(self.enabled && rule_set.mode == "direct"))
             .filter(|rule_set| preserve_empty || !rule_set.domains.is_empty())
         {
             let provider_tag = format!("sempre-dns-rule-set:{}", rule_set.id);
@@ -106,10 +105,7 @@ impl DnsSettings {
         content: &str,
     ) -> Result<String, ManagerError> {
         let rule_sets = self.routing_rule_sets()?;
-        let active = rule_sets
-            .iter()
-            .filter(|rule_set| !(self.enabled && rule_set.mode == "direct"))
-            .collect::<Vec<_>>();
+        let active = rule_sets.iter().collect::<Vec<_>>();
         if active.is_empty() {
             return Ok(content.into());
         }

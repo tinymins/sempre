@@ -16,10 +16,7 @@ pub(super) fn same_structure(left: &DnsSettings, right: &DnsSettings) -> bool {
 }
 
 pub(super) fn core_rule_sets(settings: &DnsSettings) -> impl Iterator<Item = &DnsRoutingRuleSet> {
-    settings
-        .rule_sets
-        .iter()
-        .filter(|rules| !settings.enabled || rules.mode == "proxy")
+    settings.rule_sets.iter()
 }
 
 pub(super) fn tag(rule_set: &DnsRoutingRuleSet) -> String {
@@ -48,23 +45,6 @@ pub(super) fn local(rule_set: &DnsRoutingRuleSet, path: &Path) -> Value {
 }
 
 pub(super) fn matches_inline(document: &Value, settings: &DnsSettings) -> bool {
-    if settings.enabled
-        && settings
-            .rule_sets
-            .iter()
-            .filter(|rules| rules.mode == "direct")
-            .any(|rules| {
-                let tag = tag(rules);
-                document["route"]["rule_set"]
-                    .as_array()
-                    .is_some_and(|values| values.iter().any(|value| value["tag"] == tag))
-                    || document["route"]["rules"]
-                        .as_array()
-                        .is_some_and(|values| values.iter().any(|value| references(value, &tag)))
-            })
-    {
-        return false;
-    }
     let Some(definitions) = document["route"]["rule_set"].as_array() else {
         return core_rule_sets(settings).next().is_none();
     };

@@ -10,7 +10,10 @@ impl DnsSettings {
         &self,
     ) -> Result<Vec<Cow<'_, DnsRoutingRuleSet>>, ManagerError> {
         let mut rules = self.rule_sets.iter().map(Cow::Borrowed).collect::<Vec<_>>();
-        if self.domestic_domains.enabled {
+        if self.domestic_domains.enabled
+            && (!self.enabled
+                || self.domestic_domains.mode == sempre_dns::DomesticDomainMode::Proxy)
+        {
             rules.push(Cow::Owned(DnsRoutingRuleSet {
                 id: BUILTIN_ID.into(),
                 name: BUILTIN_NAME.into(),

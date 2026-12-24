@@ -8,10 +8,12 @@ use std::{
 use chrono::Utc;
 use sempre_converter::Source;
 use sempre_core::Adapter;
-use sempre_state::{Installation, Layout, Selection, Store};
-use serde_json::{Map, json};
+use sempre_state::{Installation, Layout, RuntimeState, Selection, Store};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::{DnsRoutingDomain, DnsRoutingRuleSet};
 
 #[derive(Default)]
 struct FakeRunner {
@@ -178,5 +180,178 @@ async fn frontend_dns_survives_switches_without_overriding_profile_dns() {
         !manager.state().expect("state").config_builds["sing-box"]
             .target_key
             .contains("|dns:")
+    );
+}
+
+#[tokio::test]
+async fn frontend_dns_compiles_custom_direct_rules_into_sing_box_without_inlining_builtin_domains()
+{
+    let (_root, manager, profile_id) = fixture();
+    let mut settings = manager.dns_settings();
+    settings.enabled = true;
+    settings.domestic_domains.enabled = true;
+    settings.domestic_domains.mode = sempre_dns::DomesticDomainMode::Direct;
+    settings.rule_sets = vec![DnsRoutingRuleSet {
+        id: "corp-direct".into(),
+        name: "Corp".into(),
+        mode: "direct".into(),
+        domains: vec![DnsRoutingDomain {
+            id: "hzwlan".into(),
+            domain: "hzwlan.com".into(),
+            include_subdomains: true,
+        }],
+    }];
+    manager
+        .dns_settings
+        .replace(settings)
+        .expect("enable frontend DNS with custom direct rule");
+
+    let (_, render) = manager
+        .activate_subscription_profile(&profile_id)
+        .await
+        .expect("compile profile");
+    let compiled: Value = serde_json::from_str(&render.content).expect("compiled sing-box JSON");
+    let direct_tag = compiled["outbounds"]
+        .as_array()
+        .expect("outbounds")
+        .iter()
+        .find(|item| item["type"] == "direct")
+        .and_then(|item| item["tag"].as_str())
+        .expect("direct outbound tag");
+    let rule_sets = compiled["route"]["rule_set"].as_array().expect("rule_set");
+    assert!(rule_sets.iter().any(|item| {
+        item["tag"] == "sempre-dns-rule-set:corp-direct"
+            && item["rules"][0]["domain_suffix"] == json!(["hzwlan.com"])
+    }));
+    assert!(
+        !rule_sets
+            .iter()
+            .any(|item| item["tag"] == "sempre-dns-rule-set:builtin-domains-min")
+    );
+    assert!(
+        compiled["route"]["rules"]
+            .as_array()
+            .expect("route rules")
+            .iter()
+            .any(|rule| {
+                rule["rule_set"] == json!(["sempre-dns-rule-set:corp-direct"])
+                    && rule["outbound"] == direct_tag
+            })
+    );
+
+    let remote_base = json!({
+        "outbounds": [
+            { "type": "direct", "tag": "direct" },
+            { "type": "trojan", "tag": "edge" }
+        ],
+        "route": {
+            "rules": [{ "action": "sniff" }],
+            "rule_set": []
+        }
+    })
+    .to_string();
+    let remote_overlay = manager
+        .dns_settings()
+        .apply_compiled_sing_box_overlay(&remote_base)
+        .expect("apply remote overlay");
+    let remote_doc: Value = serde_json::from_str(&remote_overlay).expect("remote JSON");
+    assert!(
+        remote_doc["route"]["rule_set"]
+            .as_array()
+            .expect("remote rule_set")
+            .iter()
+            .any(|item| item["tag"] == "sempre-dns-rule-set:corp-direct")
+    );
+    assert!(
+        !remote_doc["route"]["rule_set"]
+            .as_array()
+            .expect("remote rule_set")
+            .iter()
+            .any(|item| item["tag"] == "sempre-dns-rule-set:builtin-domains-min")
+    );
+    assert_eq!(
+        remote_doc["route"]["rules"][1],
+        json!({ "rule_set": ["sempre-dns-rule-set:corp-direct"], "outbound": "direct" })
+    );
+}
+
+#[tokio::test]
+async fn custom_direct_rule_sets_project_to_local_files_and_hot_update_without_restart() {
+    let (root, manager, profile_id) = fixture();
+    let mut settings = manager.dns_settings();
+    settings.enabled = true;
+    settings.rule_sets = vec![DnsRoutingRuleSet {
+        id: "corp-direct".into(),
+        name: "Corp".into(),
+        mode: "direct".into(),
+        domains: vec![DnsRoutingDomain {
+            id: "hzwlan".into(),
+            domain: "hzwlan.com".into(),
+            include_subdomains: true,
+        }],
+    }];
+    manager
+        .dns_settings
+        .replace(settings)
+        .expect("seed direct rule set");
+
+    let (_, render) = manager
+        .activate_subscription_profile(&profile_id)
+        .await
+        .expect("activate profile");
+    let artifact = manager
+        .store
+        .layout()
+        .config("sing-box", &render.artifact_hash);
+    let runtime_dir = root.path().join("runtime-test");
+    std::fs::create_dir_all(&runtime_dir).expect("runtime dir");
+    let runtime_config = runtime_dir.join("config.json");
+    std::fs::copy(&artifact, &runtime_config).expect("copy runtime config");
+
+    let prepared =
+        crate::dns_rule_files::prepare(&runtime_config, &artifact, &manager.dns_settings())
+            .expect("prepare rule files")
+            .expect("projected rule files");
+    let runtime_bytes = std::fs::read(&runtime_config).expect("read runtime config");
+    let runtime_hash = format!("{:x}", Sha256::digest(&runtime_bytes));
+    manager
+        .store
+        .update(|document| {
+            document.runtime.state = RuntimeState::Running;
+            document.runtime.core = Some("sing-box".into());
+            document.runtime.pid = Some(std::process::id());
+            document.runtime.started_at = Some(Utc::now());
+            document.runtime.runtime_config = Some(runtime_config.display().to_string());
+            document.runtime.runtime_config_hash = Some(runtime_hash);
+            Ok(())
+        })
+        .expect("mark runtime running");
+    crate::dns_rule_files::record_started(&prepared, &manager.state().expect("state"))
+        .expect("record started");
+
+    let mut updated = manager.dns_settings();
+    updated.rule_sets[0].domains.push(DnsRoutingDomain {
+        id: "intranet".into(),
+        domain: "ota.internal.test".into(),
+        include_subdomains: false,
+    });
+    let (change, _) = manager
+        .update_dns_settings(updated)
+        .await
+        .expect("hot update direct rule set");
+    assert!(change.changed);
+    assert!(!change.needs_restart);
+    assert_eq!(change.message, "dns_rule_sets_published");
+
+    let projected_file = runtime_dir.join("dns-rule-sets").join("corp-direct.json");
+    let projected: Value =
+        serde_json::from_slice(&std::fs::read(projected_file).expect("read projected file"))
+            .expect("projected JSON");
+    assert_eq!(
+        projected["rules"][0],
+        json!({
+            "domain": ["ota.internal.test"],
+            "domain_suffix": ["hzwlan.com"]
+        })
     );
 }

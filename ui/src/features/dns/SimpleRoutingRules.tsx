@@ -133,7 +133,7 @@ function targetOptions(settings: DnsSettings, proxyGroups: ProxyNode[], rows: Si
   const nodes = [...new Set(selector?.all ?? fallback)].sort((left, right) => left.localeCompare(right))
   const unresolved = [...new Set(rows.map((row) => row.target).filter((target) => target.startsWith(GROUP_PREFIX)))]
   return [
-    { value: DIRECT, label: zh ? '前置直连（RealIP）' : 'Frontend direct (RealIP)' },
+    { value: DIRECT, label: zh ? '直连（RealIP）' : 'Direct (RealIP)' },
     ...nodes.map((node) => ({ value: `${NODE_PREFIX}${node}`, label: isBuiltinDirect(node) ? directLabel(node) : node === '中国地址' ? (zh ? '中国地址（跟随）' : 'China addresses (follow)') : directLabel(node) })),
     ...unresolved.map((target) => ({ value: target, label: settings.rule_sets.find((item) => item.id === target.slice(GROUP_PREFIX.length))?.name ?? '原有代理规则' })),
   ]
