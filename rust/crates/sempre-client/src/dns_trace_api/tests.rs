@@ -6,6 +6,7 @@ use serde_json::json;
 
 use super::{
     adguard_log::{AdgCorrelateSpec, correlate_adguard_node},
+    desktop_live::build_measured_frontend_children,
     findings::{FindingInputs, analyze_dns_findings},
     model::{
         DnsAnswerItem, DnsEntryComparisonRow, DnsQueryTrace, DnsResponseInfo, Provenance,
@@ -371,4 +372,48 @@ fn cached_local_rule_does_not_false_trigger_cn_upstream_probe_and_direct_singbox
     assert_eq!(live_items[0].qname, "www.google.com");
     assert_eq!(live_items[0].qtype, "A");
     assert!(live_items[0].answers[0].is_fake_ip);
+}
+
+#[test]
+fn structured_frontend_events_map_to_measured_trace_children_with_fakeip_flag() {
+    let events = vec![
+        sempre_dns::FrontendDnsEvent {
+            kind: "rewrite_checked".into(),
+            expression: "rewrite (A)".into(),
+            matched: Some(false),
+            action: "continue".into(),
+            ..sempre_dns::FrontendDnsEvent::default()
+        },
+        sempre_dns::FrontendDnsEvent {
+            kind: "rule_set_evaluated".into(),
+            expression: "rule-set:proxy".into(),
+            matched: Some(true),
+            action: "upstream -> 127.0.0.1:2053".into(),
+            ..sempre_dns::FrontendDnsEvent::default()
+        },
+        sempre_dns::FrontendDnsEvent {
+            kind: "upstream_exchange".into(),
+            expression: "exchange -> 127.0.0.1:2053".into(),
+            matched: Some(true),
+            action: "NOERROR".into(),
+            upstream: "127.0.0.1:2053".into(),
+            rcode: "NOERROR".into(),
+            answers: vec!["A 198.18.0.42".into()],
+            elapsed_ms: 4,
+        },
+    ];
+    let nodes = build_measured_frontend_children(
+        "A",
+        "test",
+        &events,
+        &["198.18.0.0/15".parse().expect("cidr")],
+    );
+    assert_eq!(nodes.len(), 3);
+    assert!(nodes.iter().all(|n| n.provenance == Provenance::Measured));
+    assert_eq!(nodes[0].status, "skipped");
+    assert_eq!(nodes[1].status, "passed");
+    let resp = nodes[2].response.as_ref().expect("exchange response");
+    assert_eq!(resp.rcode, "NOERROR");
+    assert_eq!(resp.elapsed_ms, 4);
+    assert!(resp.answers[0].is_fake_ip);
 }

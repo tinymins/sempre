@@ -245,6 +245,12 @@ impl<R: VersionRunner> Manager<R> {
         self.dns_settings.clear_queries()
     }
 
+    pub fn subscribe_live_dns_queries(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<sempre_dns::DnsQueryEvent> {
+        self.dns_settings.subscribe_live()
+    }
+
     pub fn request_runtime_reload(&self) {
         self.runtime_reload.notify_one();
     }

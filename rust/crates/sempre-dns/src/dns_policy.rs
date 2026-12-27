@@ -14,6 +14,43 @@ pub struct DnsRewrite {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct FrontendDnsEvent {
+    pub kind: String,
+    pub expression: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched: Option<bool>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub action: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub upstream: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rcode: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<String>,
+    pub elapsed_ms: u64,
+}
+
+impl FrontendDnsEvent {
+    pub fn summary(&self) -> String {
+        if !self.upstream.is_empty() && !self.rcode.is_empty() {
+            format!(
+                "{}: {} -> {} ({} ms)",
+                self.kind, self.upstream, self.rcode, self.elapsed_ms
+            )
+        } else if let Some(matched) = self.matched {
+            format!(
+                "{} {}",
+                self.expression,
+                if matched { "matched" } else { "not matched" }
+            )
+        } else {
+            format!("{}: {}", self.expression, self.action)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsQueryEvent {
     pub time: i64,
     pub client: String,
@@ -27,11 +64,16 @@ pub struct DnsQueryEvent {
     pub detail: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<FrontendDnsEvent>,
 }
 
 pub trait DnsRuntimePolicy: Send + Sync {
     fn rewrite(&self, name: &str, record_type: &str) -> Option<DnsRewrite>;
     fn reject_https(&self) -> bool {
+        false
+    }
+    fn wants_structured_events(&self) -> bool {
         false
     }
     fn record(&self, event: DnsQueryEvent);

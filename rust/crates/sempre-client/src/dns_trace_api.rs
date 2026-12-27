@@ -1,6 +1,7 @@
 //! HTTP API endpoints for DNS rule preview, multi-entry active probing, and `OpenWrt` live client capture.
 pub(crate) mod active_probe;
 mod adguard_log;
+pub(crate) mod desktop_live;
 mod findings;
 pub(crate) mod live_capture;
 pub(crate) mod live_dnsmasq;
@@ -56,6 +57,10 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
         )
         .route("/api/v1/network/diagnostics/dns/trace", post(post_trace))
         .route("/api/v1/network/diagnostics/dns/live", post(post_live))
+        .route(
+            "/api/v1/network/diagnostics/dns/verify-takeover",
+            post(post_verify_takeover),
+        )
 }
 
 #[derive(Default, Deserialize)]
@@ -162,6 +167,10 @@ pub(crate) async fn discover_entries(state: &AppState) -> Vec<DnsEntryOption> {
         topology_node_id: "upstream.direct",
     });
     out
+}
+
+async fn post_verify_takeover(State(state): State<Arc<AppState>>) -> Response {
+    Json(desktop_live::verify_system_takeover(&state).await).into_response()
 }
 
 async fn get_entries(State(state): State<Arc<AppState>>) -> Response {

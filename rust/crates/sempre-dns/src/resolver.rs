@@ -1,5 +1,6 @@
 mod diagnostic;
 pub use diagnostic::{DnsDiagnosticHandle, DnsDiagnosticResult, FrontendRuleStep};
+use diagnostic::{emit_rule, in_prefix, parse_cidr};
 
 use std::{
     net::Ipv4Addr,
@@ -12,10 +13,11 @@ use tokio::time::Instant;
 use crate::{
     DnsError,
     dns::DnsDebugResult,
-    dns_policy::{DnsQueryEvent, DnsRuntimePolicy},
+    dns_policy::{DnsQueryEvent, DnsRuntimePolicy, FrontendDnsEvent},
     dns_wire::{
         TYPE_HTTPS, answer_ipv4_addresses, build_query, format_answers, fqdn, parse_question,
-        record_number, response_with_answer, response_with_code, type_name,
+        rcode_name, record_number, response_code, response_with_answer, response_with_code,
+        type_name,
     },
     domain_matcher::DomainMatcher,
     model::DnsConfig,
@@ -159,19 +161,32 @@ impl ResolverState {
         &self,
         packet: &[u8],
         policy: &dyn DnsRuntimePolicy,
-        mut steps: Option<&mut (dyn FnMut(String) + Send)>,
+        mut observer: Option<&mut (dyn FnMut(FrontendDnsEvent) + Send)>,
     ) -> Result<Resolved, DnsError> {
-        let question = parse_question(packet)?;
-        let Some(question) = question else {
+        let Some(question) = parse_question(packet)? else {
             return Ok(Resolved {
                 packet: response_with_code(packet, 0)?,
                 upstream: String::new(),
                 detail: "empty-question".into(),
             });
         };
+        let qname_lower = question.name.trim_end_matches('.').to_ascii_lowercase();
+        if qname_lower.ends_with(".sempre-verify.alt") {
+            return Ok(Resolved {
+                packet: response_with_code(packet, 3)?,
+                upstream: "internal-canary".into(),
+                detail: "takeover-canary".into(),
+            });
+        }
         let record_type = type_name(question.record_type);
         if let Some(rewrite) = policy.rewrite(&question.name, record_type) {
-            observe(&mut steps, || format!("rewrite:{} matched", rewrite.id));
+            emit_rule(
+                &mut observer,
+                "rewrite_checked",
+                format!("rewrite:{} ({record_type})", rewrite.id),
+                Some(true),
+                format!("answer {} (TTL {}s)", rewrite.answer, rewrite.ttl),
+            );
             return Ok(Resolved {
                 packet: response_with_answer(
                     packet,
@@ -183,59 +198,101 @@ impl ResolverState {
                 detail: format!("rewrite:{}", rewrite.id),
             });
         }
-        observe(&mut steps, || "rewrite: no match".into());
-        if (self.config.reject_https || policy.reject_https()) && question.record_type == TYPE_HTTPS
-        {
-            observe(&mut steps, || "HTTPS rejection: matched".into());
+        emit_rule(
+            &mut observer,
+            "rewrite_checked",
+            format!("rewrite ({record_type})"),
+            Some(false),
+            "continue".into(),
+        );
+        let https_blocked = (self.config.reject_https || policy.reject_https())
+            && question.record_type == TYPE_HTTPS;
+        emit_rule(
+            &mut observer,
+            "https_policy_checked",
+            "query_type == HTTPS".into(),
+            Some(https_blocked),
+            if https_blocked {
+                "NXDOMAIN".into()
+            } else {
+                "continue".into()
+            },
+        );
+        if https_blocked {
             return Ok(Resolved {
                 packet: response_with_code(packet, 3)?,
                 upstream: "reject".into(),
                 detail: "https-rejected".into(),
             });
         }
-        observe(&mut steps, || "HTTPS rejection: not applied".into());
         if let Some(rule_set) = self.rule_sets.iter().find(|rule| {
             let matched = rule.matcher.matches(&question.name);
-            observe(&mut steps, || {
-                format!(
-                    "rule-set:{} {}",
-                    rule.id,
-                    if matched { "matched" } else { "not matched" }
-                )
-            });
+            emit_rule(
+                &mut observer,
+                "rule_set_evaluated",
+                format!("rule-set:{}", rule.id),
+                Some(matched),
+                if matched {
+                    format!("upstream -> {}", rule.upstream)
+                } else {
+                    "continue".into()
+                },
+            );
             matched
         }) {
-            observe(&mut steps, || {
-                format!("query selected upstream: {}", rule_set.upstream)
-            });
-            let mut resolved = self.exchange_named(packet, &rule_set.upstream).await?;
+            let mut resolved = self
+                .exchange_named_observed(packet, &rule_set.upstream, &mut observer)
+                .await?;
             resolved.detail = format!("rule-set:{}", rule_set.id);
             return Ok(resolved);
         }
+        self.resolve_post_rules(packet, &mut observer).await
+    }
+
+    async fn resolve_post_rules(
+        &self,
+        packet: &[u8],
+        observer: &mut Option<&mut (dyn FnMut(FrontendDnsEvent) + Send)>,
+    ) -> Result<Resolved, DnsError> {
         if self.config.strategy == "rules-first" {
-            observe(&mut steps, || "default: query remote upstream".into());
-            let mut resolved = self.exchange(packet, &self.config.remote_upstream).await?;
+            emit_rule(
+                observer,
+                "fallback_selected",
+                "strategy == rules-first".into(),
+                Some(true),
+                format!("upstream -> {}", self.config.remote_upstream),
+            );
+            let mut resolved = self
+                .exchange_observed(packet, &self.config.remote_upstream, observer)
+                .await?;
             resolved.detail = "default-remote".into();
             return Ok(resolved);
         }
-        observe(&mut steps, || "response-first: query local upstream".into());
-        let local = self.exchange_local(packet).await;
-        if local
+        let local = self.exchange_local_observed(packet, observer).await;
+        let is_domestic = local
             .as_ref()
-            .is_ok_and(|response| self.domestic_response(&response.packet))
-        {
-            observe(&mut steps, || {
-                "local response: domestic address matched".into()
-            });
+            .is_ok_and(|response| self.domestic_response(&response.packet));
+        emit_rule(
+            observer,
+            "domestic_cidr_evaluated",
+            "domestic IPv4 CIDR check".into(),
+            Some(is_domestic),
+            if is_domestic {
+                "accept local response".into()
+            } else {
+                format!("fallback -> {}", self.config.remote_upstream)
+            },
+        );
+        if is_domestic {
             return local.map(|mut response| {
                 response.detail = "local-response".into();
                 response
             });
         }
-        observe(&mut steps, || {
-            "local response not accepted: query remote upstream".into()
-        });
-        match self.exchange(packet, &self.config.remote_upstream).await {
+        match self
+            .exchange_observed(packet, &self.config.remote_upstream, observer)
+            .await
+        {
             Ok(mut remote) => {
                 remote.detail = "remote-response".into();
                 Ok(remote)
@@ -252,7 +309,13 @@ impl ResolverState {
     ) -> Vec<u8> {
         let started = Instant::now();
         let question = parse_question(packet).ok().flatten();
-        let result = self.resolve(packet, policy).await;
+        let mut events = Vec::new();
+        let result = if policy.wants_structured_events() {
+            let mut sink = |ev: FrontendDnsEvent| events.push(ev);
+            self.resolve_observed(packet, policy, Some(&mut sink)).await
+        } else {
+            self.resolve(packet, policy).await
+        };
         let (response, upstream, detail, error) = match result {
             Ok(value) => (value.packet, value.upstream, value.detail, String::new()),
             Err(error) => (
@@ -266,6 +329,8 @@ impl ResolverState {
             "rewrite"
         } else if detail == "https-rejected" {
             "reject"
+        } else if detail == "takeover-canary" {
+            "canary"
         } else if detail.contains("local") || self.config.local_upstreams.contains(&upstream) {
             "local"
         } else if detail == "error" {
@@ -288,30 +353,89 @@ impl ResolverState {
             latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             detail,
             error,
+            events,
         });
         response
     }
 
-    async fn exchange_named(&self, packet: &[u8], upstream: &str) -> Result<Resolved, DnsError> {
+    async fn exchange_named_observed(
+        &self,
+        packet: &[u8],
+        upstream: &str,
+        observer: &mut Option<&mut (dyn FnMut(FrontendDnsEvent) + Send)>,
+    ) -> Result<Resolved, DnsError> {
         match upstream {
-            "local" => self.exchange_local(packet).await,
-            "remote" | "" => self.exchange(packet, &self.config.remote_upstream).await,
-            upstream => self.exchange(packet, upstream).await,
+            "local" => self.exchange_local_observed(packet, observer).await,
+            "remote" | "" => {
+                self.exchange_observed(packet, &self.config.remote_upstream, observer)
+                    .await
+            }
+            upstream => self.exchange_observed(packet, upstream, observer).await,
         }
     }
 
-    async fn exchange_local(&self, packet: &[u8]) -> Result<Resolved, DnsError> {
+    async fn exchange_local_observed(
+        &self,
+        packet: &[u8],
+        observer: &mut Option<&mut (dyn FnMut(FrontendDnsEvent) + Send)>,
+    ) -> Result<Resolved, DnsError> {
         if self.config.local_upstreams.is_empty() {
-            return self.exchange(packet, &self.config.remote_upstream).await;
+            return self
+                .exchange_observed(packet, &self.config.remote_upstream, observer)
+                .await;
         }
         let mut last_error = None;
         for upstream in &self.config.local_upstreams {
-            match self.exchange(packet, upstream).await {
+            match self.exchange_observed(packet, upstream, observer).await {
                 Ok(response) => return Ok(response),
                 Err(error) => last_error = Some(error),
             }
         }
         Err(last_error.expect("non-empty local upstreams"))
+    }
+
+    async fn exchange_observed(
+        &self,
+        packet: &[u8],
+        upstream: &str,
+        observer: &mut Option<&mut (dyn FnMut(FrontendDnsEvent) + Send)>,
+    ) -> Result<Resolved, DnsError> {
+        let t0 = Instant::now();
+        match self.exchange(packet, upstream).await {
+            Ok(res) => {
+                if let Some(obs) = observer.as_deref_mut() {
+                    let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let rc = response_code(&res.packet).map_or("ERROR", rcode_name);
+                    obs(FrontendDnsEvent {
+                        kind: "upstream_exchange".into(),
+                        expression: format!("exchange -> {upstream}"),
+                        matched: Some(true),
+                        action: rc.into(),
+                        upstream: upstream.into(),
+                        rcode: rc.into(),
+                        answers: format_answers(&res.packet).unwrap_or_default(),
+                        elapsed_ms: ms,
+                    });
+                }
+                Ok(res)
+            }
+            Err(err) => {
+                if let Some(obs) = observer.as_deref_mut() {
+                    let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    obs(FrontendDnsEvent {
+                        kind: "upstream_exchange".into(),
+                        expression: format!("exchange -> {upstream}"),
+                        matched: Some(false),
+                        action: err.to_string(),
+                        upstream: upstream.into(),
+                        rcode: "ERROR".into(),
+                        answers: Vec::new(),
+                        elapsed_ms: ms,
+                    });
+                }
+                Err(err)
+            }
+        }
     }
 
     async fn exchange(&self, packet: &[u8], upstream: &str) -> Result<Resolved, DnsError> {
@@ -345,35 +469,5 @@ impl ResolverState {
                     .any(|(network, prefix)| in_prefix(address, *network, *prefix))
             })
         })
-    }
-}
-
-fn parse_cidr(value: &str) -> Result<(Ipv4Addr, u8), DnsError> {
-    let (address, prefix) = value
-        .split_once('/')
-        .ok_or_else(|| DnsError::invalid(format!("invalid IPv4 prefix {value:?}")))?;
-    let address = address
-        .parse()
-        .map_err(|_| DnsError::invalid(format!("invalid IPv4 prefix {value:?}")))?;
-    let prefix = prefix
-        .parse::<u8>()
-        .ok()
-        .filter(|prefix| *prefix <= 32)
-        .ok_or_else(|| DnsError::invalid(format!("invalid IPv4 prefix {value:?}")))?;
-    Ok((address, prefix))
-}
-
-fn in_prefix(address: Ipv4Addr, network: Ipv4Addr, prefix: u8) -> bool {
-    let mask = if prefix == 0 {
-        0
-    } else {
-        u32::MAX << (32 - prefix)
-    };
-    u32::from(address) & mask == u32::from(network) & mask
-}
-
-fn observe(steps: &mut Option<&mut (dyn FnMut(String) + Send)>, message: impl FnOnce() -> String) {
-    if let Some(steps) = steps {
-        steps(message());
     }
 }

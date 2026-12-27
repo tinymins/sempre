@@ -10,7 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
-import { Alert, Button, Card, Spinner, Tag } from '@acme/components'
+import { Alert, Button, Card, Spinner, Tag, useToast } from '@acme/components'
 import { api } from '../lib/api'
 import { useI18n } from '../lib/i18n'
 import { useSession } from '../lib/session'
@@ -34,6 +34,8 @@ export function NetworkTopology() {
   const [viewMode, setViewMode] = useState<TopologyViewMode>('simple')
   const [scenario, setScenario] = useState<TopologyScenario>('all')
   const [selection, setSelection] = useState<TopologySelection | null>(null)
+  const [verifying, setVerifying] = useState(false)
+  const toast = useToast()
 
   const query = useQuery({
     queryKey: ['network', 'topology'],
@@ -118,6 +120,29 @@ export function NetworkTopology() {
                   {zh ? '详细视图' : 'Detailed'}
                 </Button>
               </div>
+              <Button
+                size="small"
+                icon={<ShieldCheck size={14} />}
+                loading={verifying}
+                onClick={() => {
+                  if (!session || verifying) return
+                  setVerifying(true)
+                  void api<{ verified: boolean; detail: string }>(
+                    session,
+                    '/network/diagnostics/dns/verify-takeover',
+                    { method: 'POST', body: '{}' },
+                  )
+                    .then((res) => {
+                      if (res.verified) toast.success(res.detail)
+                      else toast.warning(res.detail)
+                      return query.refetch()
+                    })
+                    .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+                    .finally(() => setVerifying(false))
+                }}
+              >
+                {zh ? '验证接管' : 'Verify Takeover'}
+              </Button>
               <Button
                 size="small"
                 icon={<RefreshCw size={14} className={query.isFetching ? 'motion-safe:animate-spin' : ''} />}

@@ -107,6 +107,7 @@ pub(crate) struct DnsSettingsStore {
     settings: Mutex<DnsSettings>,
     administration: Mutex<()>,
     history: QueryHistory,
+    live_tap: tokio::sync::broadcast::Sender<DnsQueryEvent>,
 }
 
 impl DnsSettingsStore {
@@ -130,11 +131,13 @@ impl DnsSettingsStore {
         write(&path, &settings)?;
         let history = QueryHistory::open(query_path, settings.query_log_max_entries, log_path)
             .map_err(|error| ManagerError::io("open DNS query history", error))?;
+        let (live_tap, _) = tokio::sync::broadcast::channel(256);
         Ok(Self {
             path,
             settings: Mutex::new(settings),
             administration: Mutex::new(()),
             history,
+            live_tap,
         })
     }
 
@@ -182,6 +185,10 @@ impl DnsSettingsStore {
             .clear()
             .map_err(|error| ManagerError::io("clear DNS query history", error))
     }
+
+    pub(crate) fn subscribe_live(&self) -> tokio::sync::broadcast::Receiver<DnsQueryEvent> {
+        self.live_tap.subscribe()
+    }
 }
 
 impl DnsRuntimePolicy for DnsSettingsStore {
@@ -203,7 +210,22 @@ impl DnsRuntimePolicy for DnsSettingsStore {
         self.read().reject_https
     }
 
+    fn wants_structured_events(&self) -> bool {
+        self.live_tap.receiver_count() > 0
+    }
+
     fn record(&self, event: DnsQueryEvent) {
+        if self.live_tap.receiver_count() > 0 {
+            let _ = self.live_tap.send(event.clone());
+        }
+        if event
+            .name
+            .trim_end_matches('.')
+            .to_ascii_lowercase()
+            .ends_with(".sempre-verify.alt")
+        {
+            return;
+        }
         if self
             .settings
             .lock()

@@ -1,10 +1,14 @@
-use std::{net::IpAddr, time::Instant};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    time::Instant,
+};
 
 use serde::Serialize;
 
 use super::Resolver;
 use crate::{
     DnsError,
+    dns_policy::FrontendDnsEvent,
     dns_wire::{
         ParsedDnsAnswer, TYPE_HTTPS, answer_ip_addresses, build_query, parse_answers, rcode_name,
         record_number, response_code,
@@ -34,6 +38,7 @@ pub struct DnsDiagnosticResult {
     pub upstream: String,
     pub detail: String,
     pub steps: Vec<String>,
+    pub events: Vec<FrontendDnsEvent>,
 }
 
 impl DnsDiagnosticHandle {
@@ -166,6 +171,7 @@ impl DnsDiagnosticHandle {
         let _ = TYPE_HTTPS;
         let packet = build_query(name, number)?;
         let mut steps = Vec::new();
+        let mut events = Vec::new();
         let started = Instant::now();
         let resolved = self
             .0
@@ -173,9 +179,11 @@ impl DnsDiagnosticHandle {
             .resolve_observed(
                 &packet,
                 self.0.policy.as_ref(),
-                Some(&mut |step: String| {
-                    steps.push(step.clone());
-                    on_progress(step);
+                Some(&mut |ev: FrontendDnsEvent| {
+                    let text = ev.summary();
+                    steps.push(text.clone());
+                    events.push(ev);
+                    on_progress(text);
                 }),
             )
             .await?;
@@ -190,6 +198,49 @@ impl DnsDiagnosticHandle {
             upstream: resolved.upstream,
             detail: resolved.detail,
             steps,
+            events,
         })
+    }
+}
+
+pub(super) fn parse_cidr(value: &str) -> Result<(Ipv4Addr, u8), DnsError> {
+    let (address, prefix) = value
+        .split_once('/')
+        .ok_or_else(|| DnsError::invalid(format!("invalid IPv4 prefix {value:?}")))?;
+    let address = address
+        .parse()
+        .map_err(|_| DnsError::invalid(format!("invalid IPv4 prefix {value:?}")))?;
+    let prefix = prefix
+        .parse::<u8>()
+        .ok()
+        .filter(|prefix| *prefix <= 32)
+        .ok_or_else(|| DnsError::invalid(format!("invalid IPv4 prefix {value:?}")))?;
+    Ok((address, prefix))
+}
+
+pub(super) fn in_prefix(address: Ipv4Addr, network: Ipv4Addr, prefix: u8) -> bool {
+    let mask = if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    u32::from(address) & mask == u32::from(network) & mask
+}
+
+pub(super) fn emit_rule(
+    observer: &mut Option<&mut (dyn FnMut(FrontendDnsEvent) + Send)>,
+    kind: &'static str,
+    expression: String,
+    matched: Option<bool>,
+    action: String,
+) {
+    if let Some(obs) = observer.as_deref_mut() {
+        obs(FrontendDnsEvent {
+            kind: kind.into(),
+            expression,
+            matched,
+            action,
+            ..FrontendDnsEvent::default()
+        });
     }
 }

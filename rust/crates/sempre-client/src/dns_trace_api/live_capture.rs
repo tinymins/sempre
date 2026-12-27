@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use super::{
     adguard_log::{build_correlated_adg_node, filter_list_names, parse_querylog_entry},
+    desktop_live::run_desktop_live_capture,
     live_dnsmasq::{DnsmasqLogGuard, check_dnsmasq_logread, read_nft_dns_packets},
     model::{DnsQueryTrace, DnsResponseInfo, DnsTraceFinding, DnsTraceNode, Provenance},
     singbox_live::{
@@ -46,6 +47,10 @@ pub(crate) async fn run_live_capture<F>(
 ) where
     F: FnMut(&'static str, Value) + Send,
 {
+    if !state.manager.store().layout().openwrt {
+        run_desktop_live_capture(state, input, send_event).await;
+        return;
+    }
     let duration = input.duration_secs.clamp(5, 60);
     let started_at = Utc::now();
     let layout = state.manager.store().layout();
@@ -208,7 +213,12 @@ async fn poll_live_tick<F>(
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    inspect_encrypted_dns_bypass(&conns, env, send_event);
+    emit_encrypted_bypass_findings(
+        &conns,
+        &env.client_filter,
+        &mut env.seen_bypass_conns,
+        send_event,
+    );
 
     if env.use_adguard_primary {
         let search = (!env.domain_filter.is_empty()).then_some(env.domain_filter.as_str());
@@ -430,15 +440,19 @@ async fn build_live_query_trace(
     }
 }
 
-fn inspect_encrypted_dns_bypass<F>(conns: &[Connection], env: &mut LiveLoopEnv, send_event: &mut F)
-where
+pub(super) fn emit_encrypted_bypass_findings<F>(
+    conns: &[Connection],
+    client_filter: &str,
+    seen_bypass_conns: &mut HashSet<String>,
+    send_event: &mut F,
+) where
     F: FnMut(&'static str, Value) + Send,
 {
     for conn in conns {
-        if env.seen_bypass_conns.contains(&conn.id) {
+        if seen_bypass_conns.contains(&conn.id) {
             continue;
         }
-        if !env.client_filter.is_empty() && conn.metadata.source_ip != env.client_filter {
+        if !client_filter.is_empty() && conn.metadata.source_ip != client_filter {
             continue;
         }
         if is_known_encrypted_dns_destination(
@@ -446,7 +460,7 @@ where
             &conn.metadata.destination_ip,
             &conn.metadata.destination_port,
         ) {
-            env.seen_bypass_conns.insert(conn.id.clone());
+            seen_bypass_conns.insert(conn.id.clone());
             let target_label = if conn.metadata.host.is_empty() {
                 &conn.metadata.destination_ip
             } else {

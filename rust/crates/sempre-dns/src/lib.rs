@@ -16,7 +16,7 @@ mod upstream_endpoint;
 pub use upstream_endpoint::{default_upstreams, validate_upstream};
 
 pub use dns::{DnsDebugResult, debug_query, managed_probe_names};
-pub use dns_policy::{DnsQueryEvent, DnsRewrite, DnsRuntimePolicy};
+pub use dns_policy::{DnsQueryEvent, DnsRewrite, DnsRuntimePolicy, FrontendDnsEvent};
 pub use dns_wire::{ParsedDnsAnswer, rcode_name};
 pub use domain_matcher::{
     DOMESTIC_DOMAIN_COUNT, DOMESTIC_DOMAIN_SHA256, DOMESTIC_DOMAIN_SOURCE, bundled_domestic_domains,

@@ -9,6 +9,7 @@ use sempre_dns::{ParsedDnsAnswer, probe_dns_detailed};
 use serde_json::Value;
 
 use super::{
+    desktop_live::build_measured_frontend_children,
     model::{
         DnsAnswerItem, DnsEntryComparisonRow, DnsEntryOption, DnsResponseInfo, DnsTraceNode,
         DnsTransportInfo, Provenance, is_fake_ip, map_parsed_answers,
@@ -89,6 +90,8 @@ async fn probe_frontend_resolver(
                 answers,
                 elapsed_ms: res.elapsed_ms,
             };
+            let children =
+                build_measured_frontend_children(qtype, "fe-meas", &res.events, fakeip_ranges);
             let fe_node = DnsTraceNode {
                 id: format!("fe-meas-{qtype}"),
                 component: "sempre_frontend",
@@ -112,7 +115,7 @@ async fn probe_frontend_resolver(
                 }),
                 response: Some(resp.clone()),
                 evidence: res.steps,
-                children: Vec::new(),
+                children,
             };
             ProbeOutcome {
                 extra_nodes: vec![fe_node],

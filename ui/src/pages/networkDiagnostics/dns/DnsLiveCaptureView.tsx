@@ -1,7 +1,17 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { KeyRound, Play, Radar, Square } from 'lucide-react'
-import { Alert, Button, Checkbox, Input, Modal, Password, Select, Tag, useToast } from '@acme/components'
+import { KeyRound, Play, Radar, ShieldCheck, Square } from 'lucide-react'
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Input,
+  Modal,
+  Password,
+  Select,
+  Tag,
+  useToast,
+} from '@acme/components'
 import type { CaptureSnapshot } from '../../../features/capture/types'
 import { api } from '../../../lib/api'
 import type { Session } from '../../../lib/types'
@@ -9,13 +19,28 @@ import { DnsFindingsPanel } from './DnsFindingsAndCompare'
 import { DnsTraceTree, ProvenanceLegend } from './DnsTraceTree'
 import { useLiveClientDnsTrace } from './useDnsTrace'
 
-export function DnsLiveCaptureView({ session, zh }: { session: Session | null; zh: boolean }) {
+interface TakeoverVerifyResult {
+  verified: boolean
+  canary: string
+  elapsed_ms: number
+  detail: string
+}
+
+export function DnsLiveCaptureView({
+  session,
+  zh,
+  openwrt,
+}: {
+  session: Session | null
+  zh: boolean
+  openwrt: boolean
+}) {
   const toast = useToast()
   const queryClient = useQueryClient()
   const capture = useQuery({
     queryKey: ['capture'],
     queryFn: () => api<CaptureSnapshot>(session!, '/capture'),
-    enabled: Boolean(session),
+    enabled: Boolean(session) && openwrt,
   })
   const live = useLiveClientDnsTrace(session, zh)
 
@@ -24,6 +49,9 @@ export function DnsLiveCaptureView({ session, zh }: { session: Session | null; z
   const [durationSecs, setDurationSecs] = useState<number>(30)
   const [captureDnsmasqLog, setCaptureDnsmasqLog] = useState<boolean>(false)
 
+  const [verifying, setVerifying] = useState(false)
+  const [verifyResult, setVerifyResult] = useState<TakeoverVerifyResult | null>(null)
+
   const [authOpen, setAuthOpen] = useState(false)
   const [authUser, setAuthUser] = useState('admin')
   const [authPass, setAuthPass] = useState('')
@@ -31,7 +59,8 @@ export function DnsLiveCaptureView({ session, zh }: { session: Session | null; z
 
   const devices = capture.data?.lan_devices ?? []
   const adgSys = capture.data?.adguard_system
-  const needsAdgAuth = Boolean(adgSys?.initialized && adgSys.usernames.length > 0 && !adgSys.api_connected)
+  const needsAdgAuth =
+    openwrt && Boolean(adgSys?.initialized && adgSys.usernames.length > 0 && !adgSys.api_connected)
 
   const clientOptions = [
     { value: '', label: zh ? '全部局域网设备' : 'All LAN devices' },
@@ -40,6 +69,23 @@ export function DnsLiveCaptureView({ session, zh }: { session: Session | null; z
       label: d.hostname ? `${d.hostname} · ${d.ip}` : `${d.ip} (${d.mac})`,
     })),
   ]
+
+  const runVerifyTakeover = async () => {
+    if (!session || verifying) return
+    setVerifying(true)
+    try {
+      const res = await api<TakeoverVerifyResult>(session, '/network/diagnostics/dns/verify-takeover', {
+        method: 'POST',
+        body: '{}',
+      })
+      setVerifyResult(res)
+      await queryClient.invalidateQueries({ queryKey: ['network', 'topology'] })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setVerifying(false)
+    }
+  }
 
   const bindAdgAuth = async () => {
     if (!session || !authPass) return
@@ -64,15 +110,19 @@ export function DnsLiveCaptureView({ session, zh }: { session: Session | null; z
     <div className="space-y-4">
       {needsAdgAuth ? (
         <Alert
-          type="warning"
+          type="info"
           showIcon
-          message={zh ? '尚未绑定 AdGuard Home 查询日志凭据' : 'AdGuard Home QueryLog credentials not linked'}
+          message={
+            zh
+              ? '尚未绑定 AdGuard Home 凭据（当前自动降级使用 sing-box 实时日志流捕获）'
+              : 'AdGuard Home credentials unlinked (using sing-box live debug log fallback)'
+          }
           description={
             <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span>
                 {zh
-                  ? '实时客户端追踪依赖读取 AdGuard Home QueryLog API 来定位哪台局域网设备发起了什么域名请求。请在下方一键绑定现有密码（或在「透明接管」页面重置 ADG 密码自动绑定）。'
-                  : 'Live client capture reads AdGuard Home QueryLog API to attribute queries per LAN IP. Bind your existing ADG password here.'}
+                  ? '绑定 AdGuard Home 密码后可额外展示广告过滤清单与上游耗时；未绑定时仍可直接通过 sing-box DNS 入站日志捕获请求。'
+                  : 'Bind your ADG password to include AdGuard filter rule hits; without it, live capture still streams from sing-box DNS logs.'}
               </span>
               <Button
                 size="small"
@@ -89,19 +139,36 @@ export function DnsLiveCaptureView({ session, zh }: { session: Session | null; z
         />
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-3">
+      {verifyResult ? (
+        <Alert
+          type={verifyResult.verified ? 'success' : 'warning'}
+          showIcon
+          message={
+            verifyResult.verified
+              ? (zh ? '系统 DNS 接管实测已证实' : 'OS DNS Takeover Verified')
+              : (zh ? '系统 DNS 接管实测未命中' : 'OS DNS Takeover Check Failed')
+          }
+          description={verifyResult.detail}
+        />
+      ) : null}
+
+      <div className={`grid gap-3 ${openwrt ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+        {openwrt ? (
+          <label className="block">
+            <span className="mb-1.5 block text-xs font-medium">{zh ? '追踪客户端' : 'LAN Client'}</span>
+            <Select
+              className="w-full"
+              value={clientIp}
+              options={clientOptions}
+              disabled={live.run?.running}
+              onChange={(val) => setClientIp(String(val ?? ''))}
+            />
+          </label>
+        ) : null}
         <label className="block">
-          <span className="mb-1.5 block text-xs font-medium">{zh ? '追踪客户端' : 'LAN Client'}</span>
-          <Select
-            className="w-full"
-            value={clientIp}
-            options={clientOptions}
-            disabled={live.run?.running}
-            onChange={(val) => setClientIp(String(val ?? ''))}
-          />
-        </label>
-        <label className="block">
-          <span className="mb-1.5 block text-xs font-medium">{zh ? '域名过滤（可选）' : 'Domain filter (optional)'}</span>
+          <span className="mb-1.5 block text-xs font-medium">
+            {zh ? '域名过滤（可选）' : 'Domain filter (optional)'}
+          </span>
           <Input
             value={domainFilter}
             disabled={live.run?.running}
@@ -126,58 +193,76 @@ export function DnsLiveCaptureView({ session, zh }: { session: Session | null; z
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Checkbox
-          checked={captureDnsmasqLog}
-          disabled={live.run?.running}
-          onChange={(e) => setCaptureDnsmasqLog(e.target.checked)}
-        >
+        {openwrt ? (
+          <Checkbox
+            checked={captureDnsmasqLog}
+            disabled={live.run?.running}
+            onChange={(e) => setCaptureDnsmasqLog(e.target.checked)}
+          >
+            <span className="text-xs text-[var(--muted)]">
+              {zh
+                ? '深度模式：捕获期间仅在内存中临时开启 dnsmasq 查询日志（零 UCI 改动，结束自动恢复）'
+                : 'Temporarily enable RAM-only dnsmasq query logs during capture (zero UCI edit)'}
+            </span>
+          </Checkbox>
+        ) : (
           <span className="text-xs text-[var(--muted)]">
             {zh
-              ? '深度模式：捕获期间临时开启 dnsmasq 查询日志（结束后自动关闭并恢复）'
-              : 'Temporarily enable dnsmasq query logs during capture (auto-restored)'}
+              ? '按需挂载 Sempre 前置 DNS 内存广播流与核心实时日志，不落盘，不污染持久查询历史。'
+              : 'Subscribes on-demand to Sempre Frontend DNS & core debug logs with zero disk overhead.'}
           </span>
-        </Checkbox>
-
-        {live.run?.running ? (
-          <Button variant="primary" icon={<Square size={14} />} onClick={live.stop}>
-            {zh ? '停止捕获' : 'Stop capture'}
-          </Button>
-        ) : (
-          <Button
-            variant="primary"
-            icon={<Play size={14} />}
-            onClick={() =>
-              live.start({
-                clientIp,
-                domainFilter,
-                durationSecs,
-                captureDnsmasqLog,
-              })
-            }
-          >
-            {zh ? '开始实时捕获' : 'Start live capture'}
-          </Button>
         )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            icon={<ShieldCheck size={14} />}
+            loading={verifying}
+            disabled={live.run?.running}
+            onClick={() => void runVerifyTakeover()}
+          >
+            {zh ? '验证系统 DNS 接管' : 'Verify DNS Takeover'}
+          </Button>
+          {live.run?.running ? (
+            <Button variant="primary" icon={<Square size={14} />} onClick={live.stop}>
+              {zh ? '停止捕获' : 'Stop capture'}
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              icon={<Play size={14} />}
+              onClick={() =>
+                live.start({
+                  clientIp: openwrt ? clientIp : '',
+                  domainFilter,
+                  durationSecs,
+                  captureDnsmasqLog: openwrt && captureDnsmasqLog,
+                })
+              }
+            >
+              {zh ? '开始实时捕获' : 'Start live capture'}
+            </Button>
+          )}
+        </div>
       </div>
 
       <ProvenanceLegend zh={zh} />
 
       {live.run ? (
         <div className="space-y-4 border-t border-[var(--border)] pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Tag color={live.run.running ? 'processing' : 'default'}>
-                {live.run.running ? (zh ? '正在监听真实客户端 DNS 请求…' : 'Listening for live client DNS queries…') : (zh ? '捕获已结束' : 'Capture finished')}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Tag color={live.run.running ? 'processing' : 'default'}>
+              {live.run.running
+                ? (zh ? '正在监听实时 DNS 请求…' : 'Listening for live DNS queries…')
+                : (zh ? '捕获已结束' : 'Capture finished')}
+            </Tag>
+            <span className="text-[var(--muted)]">
+              {zh ? `已捕获 ${live.run.queries.length} 次 DNS 查询` : `${live.run.queries.length} queries captured`}
+            </span>
+            {live.run.nftPacketsDelta !== undefined && live.run.nftPacketsDelta !== null ? (
+              <Tag color="success">
+                {zh ? `nftables 重定向报文 +${live.run.nftPacketsDelta}` : `nftables redirected +${live.run.nftPacketsDelta} pkts`}
               </Tag>
-              <span className="text-[var(--muted)]">
-                {zh ? `已捕获 ${live.run.queries.length} 次 DNS 查询` : `${live.run.queries.length} queries captured`}
-              </span>
-              {live.run.nftPacketsDelta !== undefined && live.run.nftPacketsDelta !== null ? (
-                <Tag color="success">
-                  {zh ? `nftables 重定向报文 +${live.run.nftPacketsDelta}` : `nftables redirected +${live.run.nftPacketsDelta} pkts`}
-                </Tag>
-              ) : null}
-            </div>
+            ) : null}
           </div>
 
           {live.run.error ? <Alert type="error" showIcon message={live.run.error} /> : null}
@@ -190,8 +275,10 @@ export function DnsLiveCaptureView({ session, zh }: { session: Session | null; z
               <Radar size={22} />
               <span>
                 {live.run.running
-                  ? (zh ? '现在请在手机或电脑上打开目标网页，真实 DNS 链路将实时出现在这里…' : 'Open the target site on your phone or PC now; live DNS traces will appear here…')
-                  : (zh ? '捕获窗口内未观察到匹配的客户端 DNS 请求（若客户端开启了浏览器安全 DNS / DoH，请留意上方加密旁路提示）。' : 'No matching port-53 DNS queries observed during the window.')}
+                  ? (openwrt
+                      ? (zh ? '现在请在手机或电脑上打开目标网页，真实 DNS 链路将实时出现在这里…' : 'Open the target site on your phone or PC now…')
+                      : (zh ? '现在请在本机浏览器或应用中访问目标域名，前置规则与核心链路将实时出现…' : 'Browse or run an app on this machine now; live DNS traces will appear here…'))
+                  : (zh ? '捕获窗口内未观察到匹配的 DNS 请求（若浏览器开启了安全 DNS / DoH，请留意上方加密旁路告警）。' : 'No matching DNS queries observed during the capture window.')}
               </span>
             </div>
           )}
@@ -213,7 +300,7 @@ export function DnsLiveCaptureView({ session, zh }: { session: Session | null; z
         <div className="space-y-3 py-1 text-xs">
           <p className="text-[var(--muted)]">
             {zh
-              ? '凭据将以 0600 权限加密保存在路由器本地 /etc/sempre/adguard-auth.json，仅用于本机读取 /control/querylog 关联 DNS 调试日志。'
+              ? '凭据将以 0600 权限保存在路由器本地 /etc/sempre/adguard-auth.json，仅用于本机读取 /control/querylog 关联 DNS 调试日志。'
               : 'Stored locally at /etc/sempre/adguard-auth.json (0600) solely for local /control/querylog DNS trace correlation.'}
           </p>
           <label className="block">

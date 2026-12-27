@@ -212,7 +212,7 @@ export function NetworkDiagnostics() {
     { key: 'full' as const, label: zh ? '完整链路' : 'Full Chain', icon: GitBranch },
     { key: 'dns' as const, label: zh ? 'DNS 链路' : 'DNS Chain', icon: DatabaseZap },
     { key: 'proxy' as const, label: zh ? '代理链路' : 'Proxy Chain', icon: Cable },
-    ...(openwrt ? [{ key: 'live' as const, label: zh ? '实时追踪' : 'Live Client', icon: Radar }] : []),
+    { key: 'live' as const, label: zh ? '实时追踪' : 'Live Trace', icon: Radar },
   ]
 
   const suggestions = tab === 'dns' ? DNS_TARGETS : FULL_TARGETS
@@ -237,7 +237,9 @@ export function NetworkDiagnostics() {
           </div>
           <h1 className="mt-[18px] text-[23px] font-medium tracking-tight">
             {tab === 'live'
-              ? (zh ? '实时局域网 DNS 追踪' : 'Live LAN Client DNS Trace')
+              ? (openwrt
+                  ? (zh ? '实时局域网 DNS 追踪' : 'Live LAN Client DNS Trace')
+                  : (zh ? '实时本机 DNS 追踪' : 'Live System DNS Trace'))
               : tab === 'dns'
                 ? (zh ? 'DNS 全链路解析追踪' : 'DNS Resolution Chain Trace')
                 : (zh ? '完整网络请求链路追踪' : 'Full Request Chain Trace')}
@@ -251,7 +253,7 @@ export function NetworkDiagnostics() {
 
         <div className="px-4 pb-6 pt-[22px] sm:px-[26px]">
           {tab === 'live' ? (
-            <DnsLiveCaptureView session={session} zh={zh} />
+            <DnsLiveCaptureView session={session} zh={zh} openwrt={openwrt} />
           ) : (
             <>
               <form className="space-y-3" onSubmit={submit}>
