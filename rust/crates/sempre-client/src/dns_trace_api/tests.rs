@@ -175,15 +175,21 @@ fn singbox_log_correlation_and_findings_detect_foreign_domain_sent_to_domestic_d
     let core_cfg = json!({
         "dns": {
             "servers": [
-                { "tag": "dns-local", "address": "127.0.0.1:53", "detour": "direct" },
-                { "tag": "dns-fakeip", "type": "fakeip" }
+                { "tag": "local", "address": "127.0.0.1:53", "detour": "direct" },
+                { "tag": "fakeip", "type": "fakeip" }
             ]
         }
     });
     let raw_logs = vec![
-        "+0800 2026-12-27 22:00:01 DEBUG [19482711 2ms] dns: exchange www.google.com. IN A via dns-local (127.0.0.1:53)".into(),
-        "+0800 2026-12-27 22:00:01 DEBUG [19482711 25ms] dns: response rejected by address_filter (geoip-cn) for www.google.com.".into(),
-        "+0800 2026-12-27 22:00:01 DEBUG [19482711 26ms] dns: exchanged www.google.com. NOERROR 198.18.0.55 via dns-fakeip".into(),
+        "[1093162983 0ms] dns: exchange www.google.com. IN A".into(),
+        "[1093162983 0ms] dns: match[3] ip_cidr=[0.0.0.0/8 127.0.0.0/8] => route(local)".into(),
+        "[1093162983 4ms] dns: rejected A www.google.com. 124 IN A 185.45.5.35".into(),
+        "[1093162983 4ms] dns: response rejected for www.google.com. IN A: response rejected"
+            .into(),
+        "[1093162983 8ms] dns: match[9] query_type=[A AAAA] => route(fakeip,rewrite-ttl=300)"
+            .into(),
+        "[1093162983 8ms] dns: exchanged www.google.com NOERROR 300".into(),
+        "[1093162983 8ms] dns: exchanged A www.google.com. 300 IN A 198.18.0.55".into(),
     ];
     let corr = correlate_singbox_logs("www.google.com", "A", &raw_logs, Some(&core_cfg), &[], &[]);
     assert!(corr.probed_local_upstream);

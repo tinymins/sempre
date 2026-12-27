@@ -54,10 +54,16 @@ pub(crate) fn correlate_singbox_logs(
 
     let ambiguous = req_ids.len() > 1;
     let dns_cfg = core_config.map(|c| &c["dns"]);
+    let has_specific_exchanged = matched_lines
+        .iter()
+        .any(|l| l.contains("dns: exchanged ") && l.contains(" IN "));
     let mut children = Vec::new();
     let mut flags = LogFlags::default();
 
     for (idx, line) in matched_lines.iter().enumerate() {
+        if has_specific_exchanged && line.contains("dns: exchanged ") && !line.contains(" IN ") {
+            continue;
+        }
         if let Some(child) = parse_singbox_dns_line(
             domain,
             qtype,
@@ -175,28 +181,14 @@ fn parse_singbox_dns_line(
     flags: &mut LogFlags,
 ) -> Option<DnsTraceNode> {
     let lower = line.to_ascii_lowercase();
-    if lower.contains("match[") || lower.contains("dns: match ") {
-        return Some(DnsTraceNode {
-            id: format!("sb-log-{qtype}-rule-{idx}"),
-            component: "sing_box",
-            title: "命中 sing-box DNS 规则".into(),
-            status: "passed",
-            provenance: Provenance::LogCorrelated,
-            ambiguous,
-            detail: compact_dns_payload(line),
-            query_name: Some(domain.into()),
-            query_type: Some(qtype.into()),
-            rule: Some(DnsRuleHit {
-                source: "sing-box dns router".into(),
-                expression: compact_dns_payload(line),
-                matched: Some(true),
-                action: "route".into(),
-            }),
-            transport: None,
-            response: None,
-            evidence: vec![line.to_owned()],
-            children: Vec::new(),
-        });
+    if lower.contains("dns: response rejected for ") {
+        flags.local_rejected = true;
+        return None;
+    }
+    if lower.contains("dns:") && (lower.contains("match[") || lower.contains("dns: match ")) {
+        return Some(build_rule_match_child(
+            domain, qtype, idx, line, &lower, ambiguous, dns_cfg, flags,
+        ));
     }
     if lower.contains("cached") {
         flags.cache_hit = true;
@@ -219,10 +211,22 @@ fn parse_singbox_dns_line(
     }
     if lower.contains("rejected") || lower.contains("address_filter") {
         flags.local_rejected = true;
+        let rejected_ips: Vec<String> = extract_ips_from_log_line(line, fakeip_ranges)
+            .into_iter()
+            .map(|a| a.value)
+            .collect();
+        let title = if rejected_ips.is_empty() {
+            "本地响应未通过地址过滤（未采用）".into()
+        } else {
+            format!(
+                "本地响应未通过地址过滤（丢弃返回 IP {}，未采用）",
+                rejected_ips.join(", ")
+            )
+        };
         return Some(DnsTraceNode {
             id: format!("sb-log-{qtype}-rej-{idx}"),
             component: "sing_box",
-            title: "上游响应未通过地址过滤（未采用本次本地结果）".into(),
+            title,
             status: "warning",
             provenance: Provenance::LogCorrelated,
             ambiguous,
@@ -242,6 +246,9 @@ fn parse_singbox_dns_line(
         });
     }
     if lower.contains("exchanged") || lower.contains("exchange ") || lower.contains("lookup ") {
+        if lower.contains("dns: exchange ") && !lower.contains("via ") && !lower.contains("dns[") {
+            return None;
+        }
         return Some(build_exchange_child(
             domain,
             qtype,
@@ -256,6 +263,77 @@ fn parse_singbox_dns_line(
         ));
     }
     None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_rule_match_child(
+    domain: &str,
+    qtype: &str,
+    idx: usize,
+    line: &str,
+    lower: &str,
+    ambiguous: bool,
+    dns_cfg: Option<&Value>,
+    flags: &mut LogFlags,
+) -> DnsTraceNode {
+    let route_target = extract_route_target(line);
+    let server_desc = match (dns_cfg, route_target.as_deref()) {
+        (Some(dns), Some(tag)) => format!("{tag} ({})", describe_singbox_server(dns, tag)),
+        (_, Some(tag)) => tag.to_owned(),
+        _ => String::new(),
+    };
+    let is_local = !server_desc.is_empty() && is_domestic_or_local_server(&server_desc, lower);
+    if is_local {
+        flags.probed_local = true;
+    }
+    let is_fake =
+        server_desc.to_ascii_lowercase().contains("fakeip") || lower.contains("route(fakeip");
+    if is_fake {
+        flags.used_fake_ip = true;
+    }
+    let title = if is_local {
+        format!("尝试本地/国内规则试探 → {server_desc}")
+    } else if is_fake {
+        "命中 FakeIP 分配规则".into()
+    } else {
+        "命中 sing-box DNS 规则".into()
+    };
+    DnsTraceNode {
+        id: format!("sb-log-{qtype}-rule-{idx}"),
+        component: "sing_box",
+        title,
+        status: "passed",
+        provenance: Provenance::LogCorrelated,
+        ambiguous,
+        detail: compact_dns_payload(line),
+        query_name: Some(domain.into()),
+        query_type: Some(qtype.into()),
+        rule: Some(DnsRuleHit {
+            source: "sing-box dns router".into(),
+            expression: compact_dns_payload(line),
+            matched: Some(true),
+            action: if server_desc.is_empty() {
+                "route".into()
+            } else {
+                format!("route → {server_desc}")
+            },
+        }),
+        transport: (!server_desc.is_empty()).then(|| DnsTransportInfo {
+            server: server_desc,
+            protocol: "dns".into(),
+            outbound_tag: None,
+            proxy_chain: Vec::new(),
+        }),
+        response: None,
+        evidence: vec![line.to_owned()],
+        children: Vec::new(),
+    }
+}
+
+fn extract_route_target(line: &str) -> Option<String> {
+    let (_, after) = line.split_once("=> route(")?;
+    let target = after.split([',', ')']).next()?.trim();
+    (!target.is_empty()).then(|| target.to_owned())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -275,17 +353,15 @@ fn build_exchange_child(
     let server_desc = match (dns_cfg, server_tag.as_deref()) {
         (Some(dns), Some(tag)) => format!("{tag} ({})", describe_singbox_server(dns, tag)),
         (_, Some(tag)) => tag.to_owned(),
-        _ => "upstream".into(),
+        _ => "sing-box".into(),
     };
     let is_local = is_domestic_or_local_server(&server_desc, lower);
     if is_local {
         flags.probed_local = true;
     }
     let answers = extract_ips_from_log_line(line, fakeip_ranges);
-    if lower.contains("fakeip")
-        || server_desc.to_ascii_lowercase().contains("fakeip")
-        || answers.iter().any(|a| a.is_fake_ip)
-    {
+    let has_fake = answers.iter().any(|a| a.is_fake_ip);
+    if lower.contains("fakeip") || server_desc.to_ascii_lowercase().contains("fakeip") || has_fake {
         flags.used_fake_ip = true;
     }
     let proxy_chain = find_dns_egress_chain(&server_desc, new_connections);
@@ -300,11 +376,11 @@ fn build_exchange_child(
         id: format!("sb-log-{qtype}-ex-{idx}"),
         component: "sing_box",
         title: if is_local {
-            format!("尝试本地/国内解析 → {server_desc}")
-        } else if flags.used_fake_ip && lower.contains("fakeip") {
-            "分配 FakeIP 虚拟地址".into()
+            format!("请求本地/国内上游 → {server_desc}")
+        } else if has_fake || lower.contains("fakeip") {
+            "生成 FakeIP 虚拟地址响应".into()
         } else {
-            format!("请求上游 DNS → {server_desc}")
+            format!("DNS 响应结果 ({server_desc})")
         },
         status: "passed",
         provenance: Provenance::LogCorrelated,

@@ -20,6 +20,8 @@ pub use probe::{DnsListenerState, probe_udp_dns};
 
 pub(crate) const TABLE: &str = "sempre_capture";
 pub(crate) const MARK: &str = "0x2333";
+pub const DIAG_OUTPUT_MARK: u32 = 0x534d;
+const DIAG_MARK_HEX: &str = "0x534d";
 pub(crate) const ROUTE_TABLE: u32 = 100;
 pub(crate) const RULE_PRIORITY: u32 = 10_010;
 const RESERVED: &[&str] = &[
@@ -195,6 +197,11 @@ pub(crate) fn script(rules: &Ruleset) -> String {
     out.push_str("ip daddr @local_nets counter return\n");
     out.push_str("ip daddr @reserved counter return\n");
     out.push_str("ip daddr @cn_ip counter return\n");
+    let _ = writeln!(
+        out,
+        "iifname \"lo\" meta mark {MARK} meta l4proto {{ tcp, udp }} counter tproxy ip to :{} accept",
+        rules.tproxy_port
+    );
     out.push_str("ether saddr @bypass_macs counter return\n");
     let _ = writeln!(
         out,
@@ -226,6 +233,18 @@ pub(crate) fn script(rules: &Ruleset) -> String {
         );
     }
     out.push_str("}\n");
+    let _ = writeln!(
+        out,
+        "chain diag_out {{ type route hook output priority -160; policy accept;\n\
+meta mark != {DIAG_MARK_HEX} return\n\
+meta nfproto != ipv4 return\n\
+meta l4proto {{ tcp, udp }} th dport 53 return\n\
+ip daddr @local_nets return\n\
+ip daddr @reserved return\n\
+ip daddr @cn_ip return\n\
+meta l4proto {{ tcp, udp }} counter meta mark set {MARK}\n\
+}}"
+    );
     out.push_str("}\n");
     out
 }

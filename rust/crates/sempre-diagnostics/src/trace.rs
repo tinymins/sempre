@@ -27,12 +27,46 @@ pub fn parse_trace_target(target: &str) -> Result<(Url, String, u16), Diagnostic
     crate::diagnostics::parse_target(target)
 }
 
+async fn connect_tcp(
+    address: SocketAddr,
+    outbound_mark: Option<u32>,
+) -> std::io::Result<TcpStream> {
+    #[cfg(target_os = "linux")]
+    if let Some(mark) = outbound_mark {
+        let socket = socket2::Socket::new(
+            socket2::Domain::for_address(address),
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )?;
+        socket.set_mark(mark)?;
+        socket.set_nonblocking(true)?;
+        return tokio::net::TcpSocket::from_std_stream(socket.into())
+            .connect(address)
+            .await;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = outbound_mark;
+    TcpStream::connect(address).await
+}
+
 /// One socket, TLS session and HTTP request. Redirects are reported, not followed.
-pub async fn trace_transport<F>(url: &Url, address: SocketAddr, mut emit: F) -> Result<(), String>
+pub async fn trace_transport<F>(url: &Url, address: SocketAddr, emit: F) -> Result<(), String>
 where
     F: FnMut(TraceTransportEvent),
 {
-    let stream = timeout(Duration::from_secs(5), TcpStream::connect(address))
+    trace_transport_marked(url, address, None, emit).await
+}
+
+pub async fn trace_transport_marked<F>(
+    url: &Url,
+    address: SocketAddr,
+    outbound_mark: Option<u32>,
+    mut emit: F,
+) -> Result<(), String>
+where
+    F: FnMut(TraceTransportEvent),
+{
+    let stream = timeout(Duration::from_secs(5), connect_tcp(address, outbound_mark))
         .await
         .map_err(|_| "TCP 连接超过 5 秒未建立".to_owned())?
         .map_err(|e| e.to_string())?;

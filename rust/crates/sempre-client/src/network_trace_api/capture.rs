@@ -30,6 +30,15 @@ struct Correlation {
     ambiguous: bool,
 }
 
+fn diagnostic_mark(state: &AppState) -> Option<u32> {
+    state
+        .manager
+        .store()
+        .layout()
+        .openwrt
+        .then_some(sempre_transparent::DIAG_OUTPUT_MARK)
+}
+
 pub(super) async fn run(
     state: &AppState,
     session: &Session,
@@ -87,7 +96,8 @@ pub(super) async fn run(
             }
         };
     let (sender, mut events) = mpsc::unbounded_channel();
-    let work = sempre_diagnostics::trace_transport(url, remote, move |event| {
+    let mark = diagnostic_mark(state);
+    let work = sempre_diagnostics::trace_transport_marked(url, remote, mark, move |event| {
         let _ = sender.send(event);
     });
     tokio::pin!(work);

@@ -21,7 +21,7 @@ pub use probe::{NetworkTestReport, NetworkTestResult, run_network_test};
 pub use public_ip::{
     DOMESTIC_IP_PROBE, FOREIGN_IP_PROBE, IpMetadata, PublicIpProbe, lookup_ip_metadata,
 };
-pub use trace::{TraceTransportEvent, parse_trace_target, trace_transport};
+pub use trace::{TraceTransportEvent, parse_trace_target, trace_transport, trace_transport_marked};
 
 #[derive(Debug, Error)]
 pub enum DiagnosticError {
