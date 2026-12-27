@@ -6,6 +6,7 @@ import { Badge, Button, Card, Field, Input, PageTitle, Spinner } from '../../com
 import { api } from '../../lib/api'
 import { useI18n } from '../../lib/i18n'
 import { useSession } from '../../lib/session'
+import { OpenwrtAdGuardPanel } from './OpenwrtAdGuardPanel'
 import type { CaptureDnsTopologyIssue, CaptureSettings, CaptureSnapshot } from './types'
 
 export function OpenwrtCapturePage() {
@@ -110,6 +111,11 @@ export function OpenwrtCapturePage() {
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-semibold">{zh ? 'LAN 透明代理与 DNS 劫持' : 'LAN TProxy & DNS Redirection'}</h2>
                 <Badge tone={status.active ? 'success' : 'warning'}>{status.active ? (zh ? '规则已加载' : 'Active') : (zh ? '未激活' : 'Inactive')}</Badge>
+                {status.active && status.kernel_nft_active !== undefined ? (
+                  <Badge tone={status.kernel_nft_active && status.kernel_rule_active ? 'success' : 'danger'}>
+                    {status.kernel_nft_active && status.kernel_rule_active ? (zh ? '内核态已核验' : 'Kernel verified') : (zh ? '内核规则缺失' : 'Kernel drift')}
+                  </Badge>
+                ) : null}
               </div>
               <p className="mt-1 text-xs text-[var(--muted)]">
                 {status.active
@@ -122,24 +128,35 @@ export function OpenwrtCapturePage() {
           </div>
           <Switch aria-label={zh ? '启用网关接管' : 'Enable gateway capture'} checked={draft.enabled} onChange={(enabled) => patchDraft({ enabled })} />
         </div>
+        {status.tproxy_available === false ? (
+          <div className="mt-4">
+            <Alert
+              type="error"
+              showIcon
+              message={zh
+                ? '当前固件未检测到 nft_tproxy 内核模块（kmod-nft-tproxy），透明代理规则可能无法加载。'
+                : 'Kernel module nft_tproxy (kmod-nft-tproxy) was not detected on this router.'}
+            />
+          </div>
+        ) : null}
         {status.dns_fallback ? (
           <div className="mt-4">
             <Alert
               type="warning"
               showIcon
-              message={zh
-                ? `前置 DNS 端口 :${status.configured_dns_port} 当前未监听，已自动旁路回退至 sing-box 核心 DNS (:${status.dns_port}) 保持全网畅通；前置服务恢复监听后将自动切回。`
-                : `Front DNS port :${status.configured_dns_port} is not listening. Automatically fell back to sing-box DNS (:${status.dns_port}) and will switch back once the listener recovers.`}
+              message={fallbackMessage(status.configured_dns_port, status.dns_port, status.dns_fallback_reason, zh)}
             />
           </div>
         ) : null}
       </Card>
 
+      <OpenwrtAdGuardPanel snapshot={query.data} onSynced={() => setEdited(null)} />
+
       <Card className="space-y-4 p-4 md:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <span className="text-cyan-600"><DatabaseZap size={18} /></span>
-            <h2 className="text-sm font-semibold">{zh ? '前置 DNS 与 AdGuard Home 联动' : 'Front DNS & AdGuard Home Integration'}</h2>
+            <h2 className="text-sm font-semibold">{zh ? 'DNS 重定向与链路拓扑诊断' : 'DNS Redirection & Topology Diagnostics'}</h2>
           </div>
           <SegmentedToggle
             className="w-80"
@@ -150,15 +167,21 @@ export function OpenwrtCapturePage() {
           />
         </div>
 
-        <p className="text-xs leading-5 text-[var(--muted)]">
-          {frontEnabled
-            ? (zh
-              ? `标准串联链路：LAN 设备 (:53) → 前置 ADG (:${draft.front_dns_port}) 去广告并记录真实客户端 IP → sing-box (:${dns_topology.core_dns_port}) 国内外分流与 FakeIP → dnsmasq (:${dnsmasqPort}) 解析国内与局域网主机。`
-              : `Chain: LAN (:53) → Front ADG (:${draft.front_dns_port}) → sing-box (:${dns_topology.core_dns_port}) → dnsmasq (:${dnsmasqPort}).`)
-            : (zh
-              ? `直连模式：LAN 设备 (:53) → sing-box (:${dns_topology.core_dns_port}) FakeIP 与国内外分流 → dnsmasq (:${dnsmasqPort})。`
-              : `Direct mode: LAN (:53) → sing-box (:${dns_topology.core_dns_port}) → dnsmasq (:${dnsmasqPort}).`)}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border)] px-3 py-2.5">
+          <div>
+            <p className="text-xs font-semibold">{zh ? '强制接管局域网全部 53 端口 DNS 请求' : 'Intercept all LAN port-53 DNS queries'}</p>
+            <p className="mt-0.5 text-xs text-[var(--muted)]">
+              {zh
+                ? '统一接管客户端手填 8.8.8.8 / 223.5.5.5 等公共 DNS 的请求，避免在 OhMyWrt / ImmortalWrt 下被 dnsmasq dns_redirect 截胡绕过 ADG 与 FakeIP。'
+                : 'Redirects hardcoded public DNS (e.g. 8.8.8.8:53) on LAN interfaces so dnsmasq dns_redirect cannot bypass ADG or FakeIP.'}
+            </p>
+          </div>
+          <Switch
+            aria-label={zh ? '强制接管局域网全部 53 端口 DNS' : 'Intercept all LAN port-53 DNS'}
+            checked={draft.intercept_all_dns}
+            onChange={(intercept_all_dns) => patchDraft({ intercept_all_dns })}
+          />
+        </div>
 
         {frontEnabled ? (
           <div className="grid gap-4 md:grid-cols-2">
@@ -191,7 +214,7 @@ export function OpenwrtCapturePage() {
             </div>
             <p className="text-[var(--muted)]">
               {dns_topology.dnsmasq.port !== 53 && dns_topology.dnsmasq.port !== 0
-                ? (zh ? `检测到非 53 端口，Sempre 启动核心时会自动将本地回环 DNS 对齐至 127.0.0.1:${dns_topology.dnsmasq.port}。` : `Non-53 port detected; Sempre automatically aligns loopback local DNS to 127.0.0.1:${dns_topology.dnsmasq.port}.`)
+                ? (zh ? `检测到非 53 端口，Sempre 启动核心时会自动将默认回环 DNS 对齐至 127.0.0.1:${dns_topology.dnsmasq.port}。` : `Non-53 port detected; Sempre automatically aligns default loopback local DNS to 127.0.0.1:${dns_topology.dnsmasq.port}.`)
                 : (zh ? '负责 DHCP 局域网主机名与纯直连运营商 DNS 解析。' : 'Handles DHCP hostnames and direct ISP DNS resolution.')}
             </p>
           </div>
@@ -200,25 +223,25 @@ export function OpenwrtCapturePage() {
               <span>AdGuard Home</span>
               <Badge tone={!dns_topology.adguard.detected ? 'neutral' : dns_topology.adguard.listening ? 'success' : 'warning'}>
                 {!dns_topology.adguard.detected
-                  ? (zh ? '未检出本地配置文件' : 'Not detected')
-                  : `:${dns_topology.adguard.port ?? '?'} · ${dns_topology.adguard.listening ? (zh ? '监听中' : 'Listening') : (zh ? '未启动' : 'Stopped')}`}
+                  ? (zh ? '未检出配置文件' : 'Not configured')
+                  : `:${dns_topology.adguard.port ?? '?'} · ${dns_topology.adguard.listening ? (zh ? '可接管监听' : 'Ready') : dns_topology.adguard.loopback_only ? (zh ? '仅回环监听' : 'Loopback only') : (zh ? '未启动' : 'Stopped')}`}
               </Badge>
             </div>
             <p className="truncate text-[var(--muted)]">
               {dns_topology.adguard.detected
-                ? `${dns_topology.adguard.config_path} · ${dns_topology.adguard.points_to_core ? (zh ? `上游已接核心 :${dns_topology.core_dns_port}` : `Upstream -> :${dns_topology.core_dns_port}`) : (zh ? `上游未指向 127.0.0.1:${dns_topology.core_dns_port}` : `Upstream missing 127.0.0.1:${dns_topology.core_dns_port}`)}`
-                : (zh ? '若使用自定义路径或其它前置解析器，直接填写上方端口即可。' : 'Specify any custom front DNS port above if installed elsewhere.')}
+                ? `${dns_topology.adguard.upstream_dns_file ? `${zh ? '外部上游' : 'File'}: ${dns_topology.adguard.upstream_dns_file}` : dns_topology.adguard.config_path} · ${dns_topology.adguard.points_to_core ? (zh ? `已接核心 :${dns_topology.core_dns_port}` : `Upstream -> :${dns_topology.core_dns_port}`) : (zh ? `未指向 127.0.0.1:${dns_topology.core_dns_port}` : `Missing 127.0.0.1:${dns_topology.core_dns_port}`)}`
+                : (zh ? '点击上方「一键初始化并启用」即可免 SSH 自动完成配置与联动。' : 'Use One-Click Setup above to initialize without SSH.')}
             </p>
           </div>
         </div>
 
         {dns_topology.issues.map((issue) => (
-          <Alert key={issue.code} type={issue.severity === 'error' ? 'error' : 'warning'} showIcon message={issueMessage(issue, dns_topology.core_dns_port, draft.front_dns_port, zh)} />
+          <Alert key={issue.code} type={issue.severity === 'error' ? 'error' : 'warning'} showIcon message={issueMessage(issue, dns_topology.core_dns_port, draft.front_dns_port, dns_topology.adguard.upstream_dns_file, zh)} />
         ))}
 
         {frontEnabled ? (
           <div className="space-y-2">
-            <p className="text-xs font-medium">{zh ? 'AdGuard Home 极简推荐上游（无需再维护国内域名分流大列表；请同时在 ADG 关闭“乐观缓存”）：' : 'Recommended minimal AdGuard Home upstream_dns (disable optimistic caching in ADG):'}</p>
+            <p className="text-xs font-medium">{zh ? 'AdGuard Home 推荐上游（无需维护国内域名分流大文件）：' : 'Recommended AdGuard Home upstream_dns:'}</p>
             <CodeBlock value={recommendedAdgUpstreams} language="text" />
           </div>
         ) : null}
@@ -286,13 +309,13 @@ export function OpenwrtCapturePage() {
             <span className="text-amber-600"><Zap size={18} /></span>
             <div>
               <h2 className="text-sm font-semibold">{zh ? '接口、选择性软件加速与国内 IP 库' : 'Interfaces, Selective Offload & GeoIP'}</h2>
-              <p className="mt-0.5 text-xs text-[var(--muted)]">{zh ? '由 Sempre 独立维护直连 IPv4 TCP 软件 flowtable（切勿开启 LuCI 防火墙里的全局流量分载）；检测到 SQM/QoS 时自动关闭。' : 'Managed selective IPv4 TCP flowtable (keep generic fw4 flow_offloading off); automatically yields to SQM/QoS.'}</p>
+              <p className="mt-0.5 text-xs text-[var(--muted)]">{zh ? '支持 ubus LAN 自动发现及无网桥单网口旁路由拓扑；检测到 SQM/QoS 时自动让出加速。' : 'Supports ubus LAN discovery and single-NIC non-bridge topologies; automatically yields to SQM/QoS.'}</p>
             </div>
           </div>
           <Switch aria-label={zh ? '启用选择性软件加速' : 'Enable selective software offload'} checked={draft.software_offload} onChange={(software_offload) => patchDraft({ software_offload })} />
         </div>
         <div className="grid gap-4 md:grid-cols-2">
-          <Field label={zh ? '接管 LAN 接口（留空自动识别 br* 与 wireguard）' : 'LAN interfaces (empty = auto br* & wireguard)'}>
+          <Field label={zh ? '接管 LAN 接口（留空自动识别 ubus LAN / br* / wireguard）' : 'LAN interfaces (empty = auto ubus LAN / br* / wireguard)'}>
             <Select mode="tags" className="w-full" value={draft.lan_interfaces} options={interfaceOptions} onChange={(vals) => patchDraft({ lan_interfaces: (vals as string[]).map(String) })} />
           </Field>
           <Field label={zh ? '软件加速 WAN 出口接口（留空自动从 ubus WAN 识别）' : 'Offload WAN interfaces (empty = auto ubus WAN)'}>
@@ -313,32 +336,57 @@ export function OpenwrtCapturePage() {
   )
 }
 
-function issueMessage(issue: CaptureDnsTopologyIssue, corePort: number, frontPort: number | null, zh: boolean): string {
+function fallbackMessage(configuredPort: number | undefined, activePort: number | undefined, reason: string | undefined, zh: boolean): string {
+  if (reason === 'front-dns-loopback-only') {
+    return zh
+      ? `前置 DNS 端口 :${configuredPort} 仅监听在回环地址 (127.0.0.1/::1)，无法接收局域网 nftables 重定向流量；已自动回退至 sing-box (:${activePort})，请将 ADG bind_hosts 改为 0.0.0.0。`
+      : `Front DNS :${configuredPort} is bound to loopback only and cannot accept LAN nftables redirects; fell back to sing-box (:${activePort}). Bind ADG to 0.0.0.0.`
+  }
+  if (reason === 'front-dns-probe-failed') {
+    return zh
+      ? `前置 DNS 端口 :${configuredPort} 进程无响应（DNS 查询探测超时），已自动回退至 sing-box (:${activePort}) 保持全网畅通。`
+      : `Front DNS :${configuredPort} failed active UDP DNS probing; fell back to sing-box (:${activePort}).`
+  }
+  return zh
+    ? `前置 DNS 端口 :${configuredPort} 当前未监听，已自动回退至 sing-box 核心 DNS (:${activePort})；服务恢复后将自动切回。`
+    : `Front DNS port :${configuredPort} is not listening; fell back to sing-box DNS (:${activePort}) until it recovers.`
+}
+
+function issueMessage(issue: CaptureDnsTopologyIssue, corePort: number, frontPort: number | null, extFile: string | undefined, zh: boolean): string {
   switch (issue.code) {
     case 'dnsmasq_loop':
       return zh
-        ? `检测到 dnsmasq 上游反向指向了本机 :${corePort}${frontPort ? ` 或 :${frontPort}` : ''}，会导致 DNS 死循环！请将 dnsmasq 上游恢复为纯运营商/国内公共 DNS。`
-        : `dnsmasq upstream points back to localhost :${corePort}${frontPort ? ` or :${frontPort}` : ''}, causing a DNS loop! Use direct ISP/public upstreams in dnsmasq.`
+        ? `检测到 dnsmasq 上游反向指向了本机 :${corePort}${frontPort ? ` 或 :${frontPort}` : ''}，会导致 DNS 死循环！`
+        : `dnsmasq upstream points back to localhost :${corePort}${frontPort ? ` or :${frontPort}` : ''}, causing a DNS loop!`
     case 'adguard_port_53_conflict':
       return zh
-        ? '检测到 AdGuard Home 监听在 53 端口，与默认架构冲突（会被重定向跳过或引发死循环）。建议将 AdGuard Home 改为 5553 端口并设为前置 DNS，保留 dnsmasq 在 53 端口。'
-        : 'AdGuard Home is configured on port 53. Move AdGuard Home to port 5553 as Front DNS and keep dnsmasq on port 53.'
+        ? '检测到 AdGuard Home 监听在 53 端口，与默认架构冲突。请点击上方「一键同步联动配置」将其迁至 5553 端口。'
+        : 'AdGuard Home is on port 53. Use One-Click Setup above to move it to port 5553.'
     case 'front_dns_not_listening':
       return zh
-        ? `配置的前置 DNS 端口 :${frontPort} 当前未检测到监听进程（生效后将自动回退至核心 :${corePort}）。`
-        : `Configured front DNS port :${frontPort} has no active listener (traffic will fall back to core :${corePort}).`
+        ? `前置 DNS 端口 :${frontPort} 当前未监听（流量将自动回退至核心 :${corePort}）。`
+        : `Front DNS port :${frontPort} has no active listener (traffic falls back to core :${corePort}).`
+    case 'front_dns_loopback_only':
+    case 'adguard_loopback_only':
+      return zh
+        ? 'AdGuard Home 当前仅绑定在 127.0.0.1，无法接收局域网重定向请求！请使用「一键同步联动配置」将其绑定到 0.0.0.0。'
+        : 'AdGuard Home is bound only to 127.0.0.1 and cannot receive LAN redirected DNS! Bind it to 0.0.0.0.'
+    case 'adguard_upstream_file_missing':
+      return zh
+        ? `AdGuard Home 配置的外部上游文件 ${extFile ?? ''} 不存在或不可读！`
+        : `AdGuard Home upstream_dns_file ${extFile ?? ''} is missing or unreadable!`
     case 'adguard_missing_core_upstream':
       return zh
-        ? `AdGuard Home 的 upstream_dns 尚未包含 127.0.0.1:${corePort}，去广告放行后的域名将无法获得 sing-box 分流与 FakeIP。`
-        : `AdGuard Home upstream_dns does not include 127.0.0.1:${corePort}; allowed queries will miss sing-box FakeIP routing.`
+        ? `AdGuard Home 生效上游未包含 127.0.0.1:${corePort}，去广告放行后的域名将无法获得 sing-box FakeIP 分流。`
+        : `AdGuard Home active upstreams do not include 127.0.0.1:${corePort}.`
     case 'adguard_cache_optimistic':
       return zh
-        ? '检测到 AdGuard Home 开启了乐观缓存（cache_optimistic: true），缓存过期的 FakeIP (198.18.x.x) 可能导致域名串号，建议在 ADG 设置中关闭乐观缓存。'
-        : 'AdGuard Home has cache_optimistic enabled, which can serve stale FakeIP mappings. Disable optimistic caching in ADG.'
+        ? 'AdGuard Home 开启了乐观缓存（cache_optimistic: true），可能导致过期 FakeIP 串号，建议关闭。'
+        : 'AdGuard Home has cache_optimistic enabled, which can serve stale FakeIP mappings.'
     case 'adguard_foreign_upstream':
       return zh
-        ? '检测到 AdGuard Home 配置了境外加密 DNS 上游（如 Google/Cloudflare DoH/DoT）。路由器本机进程不走透明代理，直连境外 DNS 会超时卡顿，建议仅保留下方推荐的本机核心上游。'
-        : 'AdGuard Home lists foreign encrypted DNS upstreams. Router host processes bypass TProxy and will time out; keep only the local sing-box upstream.'
+        ? 'AdGuard Home 配置了境外加密 DNS 上游，路由器本机直连境外上游易超时，建议改用本机 sing-box 核心上游。'
+        : 'AdGuard Home lists foreign encrypted DNS upstreams that bypass TProxy on the router host.'
     default:
       return issue.code
   }

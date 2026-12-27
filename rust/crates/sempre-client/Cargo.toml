@@ -21,6 +21,7 @@ path = "src/main.rs"
 [dependencies]
 sempre-http = { path = "../sempre-http" }
 axum.workspace = true
+bcrypt.workspace = true
 chrono.workspace = true
 clap.workspace = true
 futures-util.workspace = true
