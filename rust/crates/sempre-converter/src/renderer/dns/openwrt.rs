@@ -16,10 +16,19 @@ pub(super) fn render(target: &Target, shared: &SharedDns, source: &Value) -> Val
     let modern = target.version != "11";
     let response_matching = target.version == "14";
     let (local_dns, local_system) = shared.local_server();
+    let legacy_local = if local_system {
+        local_dns.to_owned()
+    } else if shared.local_transport == "tls" {
+        format!("tls://{local_dns}:{}", shared.local_port)
+    } else if shared.local_port != 53 {
+        format!("udp://{local_dns}:{}", shared.local_port)
+    } else {
+        local_dns.to_owned()
+    };
     let mut servers = vec![if modern {
         modern_local("local", local_dns, shared)
     } else {
-        json!({ "tag": "local", "address": local_dns, "detour": "direct" })
+        json!({ "tag": "local", "address": legacy_local, "detour": "direct" })
     }];
     if shared.fakeip_enabled() {
         servers.push(if modern {
@@ -32,7 +41,7 @@ pub(super) fn render(target: &Target, shared: &SharedDns, source: &Value) -> Val
         servers.push(if modern {
             modern_local("local_v4", local_dns, shared)
         } else {
-            json!({ "tag": "local_v4", "address": local_dns, "strategy": "ipv4_only", "detour": "direct" })
+            json!({ "tag": "local_v4", "address": legacy_local, "strategy": "ipv4_only", "detour": "direct" })
         });
     }
 

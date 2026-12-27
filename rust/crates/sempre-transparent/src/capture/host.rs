@@ -8,9 +8,12 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
-    CaptureIntent, MARK, ROUTE_TABLE, RULE_PRIORITY, Ruleset, TABLE, discovery, geoip, script,
+    CaptureIntent, DnsListenerState, MARK, ROUTE_TABLE, RULE_PRIORITY, Ruleset, TABLE, discovery,
+    geoip, probe, script,
 };
 use crate::{TransparentError, command};
+#[cfg(test)]
+pub(super) use probe::table_has_listener;
 
 const LISTENER_ATTEMPTS: u32 = 20;
 const UCI_SECTION: &str = "firewall.sempre_capture";
@@ -56,11 +59,20 @@ impl CaptureController {
 
     /// Replaces the rules once the core listens, then keeps them across core restarts.
     pub async fn apply(&self, intent: &CaptureIntent) -> Result<(), TransparentError> {
+        self.apply_with_dns_health(intent, None).await
+    }
+
+    pub async fn apply_with_dns_health(
+        &self,
+        intent: &CaptureIntent,
+        front_dns_probe_ok: Option<bool>,
+    ) -> Result<(), TransparentError> {
         if !self.enabled {
             return Ok(());
         }
         self.wait_for_listener(intent.tproxy_port).await?;
-        let (effective_dns_port, dns_fallback, dns_fallback_reason) = self.resolve_dns_port(intent);
+        let (effective_dns_port, dns_fallback, dns_fallback_reason) =
+            self.resolve_dns_port(intent, front_dns_probe_ok);
         let (mut rules, reason) = self.build(intent).await?;
         rules.dns_port = effective_dns_port;
         let mut reason = reason.to_owned();
@@ -80,6 +92,7 @@ impl CaptureController {
             "dns_port": rules.dns_port,
             "configured_dns_port": intent.dns_port,
             "core_dns_port": intent.core_dns_port,
+            "intercept_all_dns": rules.intercept_all_dns,
             "dns_fallback": dns_fallback,
             "dns_fallback_reason": dns_fallback_reason,
             "lan_interfaces": rules.lan_interfaces,
@@ -167,6 +180,10 @@ impl CaptureController {
             .unwrap_or_else(|| json!({ "active": false }))
     }
 
+    pub async fn live_status(&self) -> Value {
+        probe::enrich_live_status(self.runner.as_ref(), &self.sys, self.status()).await
+    }
+
     /// Age of the installed list, or `None` when no list has been fetched yet.
     pub fn cn_list_age(&self) -> Option<Duration> {
         fs::metadata(&self.cn_list)
@@ -194,18 +211,21 @@ impl CaptureController {
         discovery::validate_macs(&settings.bypass_macs)?;
         discovery::validate_names(&settings.lan_interfaces)?;
         discovery::validate_names(&settings.offload_wan_interfaces)?;
+        let excluded_wan = discovery::excluded_wan_devices(self.runner.as_ref()).await;
+        let lan_interfaces =
+            discovery::resolve_lan(self.runner.as_ref(), settings, &excluded_wan).await?;
+        discovery::validate_names(&lan_interfaces)?;
         let addresses = command::require_success(
             "ip",
             self.runner
                 .run("ip", &["-o", "-4", "addr", "show", "scope", "global"], None)
                 .await?,
         )?;
-        let local_nets = discovery::bridge_addresses(&addresses.stdout)
-            .into_iter()
-            .map(|(_, address)| address)
-            .collect::<Vec<_>>();
-        let lan_interfaces = discovery::resolve_lan(self.runner.as_ref(), settings).await?;
-        discovery::validate_names(&lan_interfaces)?;
+        let local_nets =
+            discovery::lan_addresses(&addresses.stdout, &lan_interfaces, &excluded_wan)
+                .into_iter()
+                .map(|(_, address)| address)
+                .collect::<Vec<_>>();
         if local_nets.is_empty() || lan_interfaces.is_empty() {
             return Err(TransparentError::Invalid(
                 "gateway capture found no LAN networks".into(),
@@ -221,6 +241,7 @@ impl CaptureController {
             Ruleset {
                 tproxy_port: intent.tproxy_port,
                 dns_port: intent.dns_port,
+                intercept_all_dns: settings.intercept_all_dns,
                 lan_interfaces,
                 local_nets,
                 gateways,
@@ -257,19 +278,27 @@ impl CaptureController {
     fn listening(&self, port: u16) -> bool {
         ["tcp", "tcp6"].iter().any(|name| {
             fs::read_to_string(self.proc_net.join(name))
-                .is_ok_and(|table| table_has_listener(&table, port))
+                .is_ok_and(|table| probe::table_has_listener(&table, port))
         })
     }
 
+    pub fn dns_listener_state(&self, port: u16) -> DnsListenerState {
+        probe::inspect_dns_listener(&self.proc_net, port)
+    }
+
     pub fn dns_listening(&self, port: u16) -> bool {
-        self.listening(port)
-            || ["udp", "udp6"].iter().any(|name| {
-                fs::read_to_string(self.proc_net.join(name))
-                    .is_ok_and(|table| table_has_socket(&table, port, "07"))
-            })
+        self.dns_listener_state(port) == DnsListenerState::Ready
     }
 
     pub fn front_dns_needs_sync(&self, intent: &CaptureIntent) -> bool {
+        self.front_dns_needs_sync_with_health(intent, None)
+    }
+
+    pub fn front_dns_needs_sync_with_health(
+        &self,
+        intent: &CaptureIntent,
+        front_dns_probe_ok: Option<bool>,
+    ) -> bool {
         if !self.enabled || intent.dns_port == intent.core_dns_port {
             return false;
         }
@@ -277,15 +306,29 @@ impl CaptureController {
         if status["active"].as_bool() != Some(true) {
             return false;
         }
-        let (wanted, _, _) = self.resolve_dns_port(intent);
+        let (wanted, fallback, reason) = self.resolve_dns_port(intent, front_dns_probe_ok);
         status["dns_port"].as_u64() != Some(u64::from(wanted))
+            || status["dns_fallback"].as_bool() != Some(fallback)
+            || status["dns_fallback_reason"].as_str() != Some(reason)
     }
 
-    fn resolve_dns_port(&self, intent: &CaptureIntent) -> (u16, bool, &'static str) {
-        if intent.dns_port != intent.core_dns_port && !self.dns_listening(intent.dns_port) {
-            (intent.core_dns_port, true, "front-dns-unavailable")
-        } else {
-            (intent.dns_port, false, "")
+    fn resolve_dns_port(
+        &self,
+        intent: &CaptureIntent,
+        front_dns_probe_ok: Option<bool>,
+    ) -> (u16, bool, &'static str) {
+        if intent.dns_port == intent.core_dns_port {
+            return (intent.dns_port, false, "");
+        }
+        match self.dns_listener_state(intent.dns_port) {
+            DnsListenerState::Unavailable => (intent.core_dns_port, true, "front-dns-unavailable"),
+            DnsListenerState::LoopbackOnly => {
+                (intent.core_dns_port, true, "front-dns-loopback-only")
+            }
+            DnsListenerState::Ready if front_dns_probe_ok == Some(false) => {
+                (intent.core_dns_port, true, "front-dns-probe-failed")
+            }
+            DnsListenerState::Ready => (intent.dns_port, false, ""),
         }
     }
 
@@ -398,24 +441,5 @@ fn write(path: &Path, data: &[u8], mode: u32) -> Result<(), TransparentError> {
     sempre_state::write_atomic(path, data, mode).map_err(|source| TransparentError::Io {
         context: format!("write {}", path.display()),
         source,
-    })
-}
-
-/// `/proc/net/tcp` state `0A` is LISTEN; the local port is the hex after the colon.
-pub(super) fn table_has_listener(table: &str, port: u16) -> bool {
-    table_has_socket(table, port, "0A")
-}
-
-/// `/proc/net/udp` state `07` is a bound unconnected UDP socket.
-pub(super) fn table_has_socket(table: &str, port: u16, expected_state: &str) -> bool {
-    let wanted = format!("{port:04X}");
-    table.lines().skip(1).any(|line| {
-        let mut fields = line.split_whitespace();
-        let local = fields.nth(1);
-        let state = fields.nth(1);
-        state == Some(expected_state)
-            && local
-                .and_then(|local| local.rsplit(':').next())
-                .is_some_and(|value| value.eq_ignore_ascii_case(&wanted))
     })
 }

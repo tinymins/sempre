@@ -10,11 +10,13 @@ use crate::TransparentError;
 mod discovery;
 mod geoip;
 mod host;
+mod probe;
 #[cfg(test)]
 mod tests;
 
 pub use geoip::parse_cidrs;
 pub use host::CaptureController;
+pub use probe::{DnsListenerState, probe_udp_dns};
 
 pub(crate) const TABLE: &str = "sempre_capture";
 pub(crate) const MARK: &str = "0x2333";
@@ -40,6 +42,7 @@ const DEFAULT_GEOIP_URL: &str =
 pub struct CaptureSettings {
     pub enabled: bool,
     pub front_dns_port: Option<u16>,
+    pub intercept_all_dns: bool,
     pub lan_interfaces: Vec<String>,
     pub bypass_macs: Vec<String>,
     pub software_offload: bool,
@@ -52,6 +55,7 @@ impl Default for CaptureSettings {
         Self {
             enabled: true,
             front_dns_port: None,
+            intercept_all_dns: true,
             lan_interfaces: Vec::new(),
             bypass_macs: Vec::new(),
             software_offload: true,
@@ -141,6 +145,7 @@ pub(crate) struct Offload {
 pub(crate) struct Ruleset {
     pub tproxy_port: u16,
     pub dns_port: u16,
+    pub intercept_all_dns: bool,
     pub lan_interfaces: Vec<String>,
     pub local_nets: Vec<String>,
     pub gateways: Vec<String>,
@@ -198,16 +203,24 @@ pub(crate) fn script(rules: &Ruleset) -> String {
         "chain dns {{ type nat hook prerouting priority -105; policy accept;"
     );
     out.push_str("ether saddr @bypass_macs counter return\n");
-    let _ = writeln!(
-        out,
-        "ip daddr @gateways meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{}",
-        rules.dns_port
-    );
-    let _ = writeln!(
-        out,
-        "meta nfproto ipv6 iifname @lan_devices meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{}",
-        rules.dns_port
-    );
+    if rules.intercept_all_dns {
+        let _ = writeln!(
+            out,
+            "iifname @lan_devices meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{}",
+            rules.dns_port
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "ip daddr @gateways meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{}",
+            rules.dns_port
+        );
+        let _ = writeln!(
+            out,
+            "meta nfproto ipv6 iifname @lan_devices meta l4proto {{ tcp, udp }} th dport 53 counter redirect to :{}",
+            rules.dns_port
+        );
+    }
     out.push_str("}\n");
     out.push_str("}\n");
     out

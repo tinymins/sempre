@@ -38,6 +38,7 @@ pub(super) fn validate_macs(values: &[String]) -> Result<(), TransparentError> {
 }
 
 /// `(interface, address/length)` for every global address on a bridge.
+#[cfg(test)]
 pub(super) fn bridge_addresses(output: &str) -> Vec<(String, String)> {
     output
         .lines()
@@ -46,6 +47,29 @@ pub(super) fn bridge_addresses(output: &str) -> Vec<(String, String)> {
             let name = *fields.get(1)?;
             let address = *fields.get(3)?;
             name.starts_with("br")
+                .then(|| (name.to_owned(), address.to_owned()))
+        })
+        .collect()
+}
+
+/// Global IPv4 `(interface, address/length)` for selected LAN devices and non-WAN bridges.
+pub(super) fn lan_addresses(
+    output: &str,
+    lan_interfaces: &[String],
+    excluded_wan: &[String],
+) -> Vec<(String, String)> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            let name = *fields.get(1)?;
+            let address = *fields.get(3)?;
+            if excluded_wan.iter().any(|wan| wan == name)
+                && !lan_interfaces.iter().any(|lan| lan == name)
+            {
+                return None;
+            }
+            (lan_interfaces.iter().any(|lan| lan == name) || name.starts_with("br"))
                 .then(|| (name.to_owned(), address.to_owned()))
         })
         .collect()
@@ -62,16 +86,51 @@ pub(super) fn lan_interfaces(output: &str) -> Vec<String> {
         .collect()
 }
 
+pub(super) async fn excluded_wan_devices(runner: &dyn command::Runner) -> Vec<String> {
+    let mut out = Vec::new();
+    for iface in ["network.interface.wan", "network.interface.wan6"] {
+        let status = json_output(runner.run("ubus", &["call", iface, "status"], None).await);
+        for key in ["l3_device", "device"] {
+            if let Some(dev) = status[key].as_str().filter(|dev| !dev.is_empty())
+                && !out.iter().any(|existing| existing == dev)
+            {
+                out.push(dev.to_owned());
+            }
+        }
+    }
+    out
+}
+
 pub(super) async fn resolve_lan(
     runner: &dyn command::Runner,
     settings: &CaptureSettings,
+    excluded_wan: &[String],
 ) -> Result<Vec<String>, TransparentError> {
     if !settings.lan_interfaces.is_empty() {
         return Ok(settings.lan_interfaces.clone());
     }
+    let mut resolved = Vec::new();
+    let lan_status = json_output(
+        runner
+            .run("ubus", &["call", "network.interface.lan", "status"], None)
+            .await,
+    );
+    if let Some(dev) = lan_status["l3_device"]
+        .as_str()
+        .filter(|dev| !dev.is_empty() && !excluded_wan.iter().any(|wan| wan == *dev))
+    {
+        resolved.push(dev.to_owned());
+    }
     let output =
         command::require_success("ip", runner.run("ip", &["-o", "link", "show"], None).await?)?;
-    Ok(lan_interfaces(&output.stdout))
+    for dev in lan_interfaces(&output.stdout) {
+        if !excluded_wan.iter().any(|wan| wan == &dev)
+            && !resolved.iter().any(|existing| existing == &dev)
+        {
+            resolved.push(dev);
+        }
+    }
+    Ok(resolved)
 }
 
 /// Physical devices beneath a bridge or VLAN. Flowtables attach to these only.

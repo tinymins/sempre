@@ -18,9 +18,8 @@ pub struct DnsmasqUciConfig {
 }
 
 pub fn parse_dnsmasq_uci(text: &str) -> DnsmasqUciConfig {
-    let mut in_dnsmasq = false;
-    let mut port = 53_u16;
-    let mut servers = Vec::new();
+    let mut sections: Vec<(bool, u16, Vec<String>)> = Vec::new();
+    let mut current: Option<(bool, u16, Vec<String>)> = None;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -31,10 +30,18 @@ pub fn parse_dnsmasq_uci(text: &str) -> DnsmasqUciConfig {
             continue;
         };
         if keyword == "config" {
-            in_dnsmasq = parts.next().map(unquote) == Some("dnsmasq");
+            if let Some(sec) = current.take() {
+                sections.push(sec);
+            }
+            if parts.next().map(unquote) == Some("dnsmasq") {
+                current = Some((false, 53_u16, Vec::new()));
+            }
             continue;
         }
-        if !in_dnsmasq || !matches!(keyword, "option" | "list") {
+        let Some(sec) = current.as_mut() else {
+            continue;
+        };
+        if !matches!(keyword, "option" | "list") {
             continue;
         }
         let Some(raw_key) = parts.next() else {
@@ -47,16 +54,29 @@ pub fn parse_dnsmasq_uci(text: &str) -> DnsmasqUciConfig {
             continue;
         }
         match key {
+            "disabled" => sec.0 = matches!(value, "1" | "true" | "yes"),
             "port" => {
                 if let Ok(parsed) = value.parse::<u16>() {
-                    port = parsed;
+                    sec.1 = parsed;
                 }
             }
-            "server" => servers.push(value.to_owned()),
+            "server" => sec.2.push(value.to_owned()),
             _ => {}
         }
     }
-    DnsmasqUciConfig { port, servers }
+    if let Some(sec) = current {
+        sections.push(sec);
+    }
+    sections
+        .into_iter()
+        .find(|(disabled, _, _)| !*disabled)
+        .map_or_else(
+            || DnsmasqUciConfig {
+                port: 53,
+                servers: Vec::new(),
+            },
+            |(_, port, servers)| DnsmasqUciConfig { port, servers },
+        )
 }
 
 fn unquote(value: &str) -> &str {
@@ -92,13 +112,55 @@ impl<R: VersionRunner> Manager<R> {
         status
     }
 
+    pub async fn capture_live_status(&self) -> Value {
+        let Some(capture) = self.transparent.capture() else {
+            return json!({ "active": false });
+        };
+        let mut status = capture.live_status().await;
+        if let Some(age) = capture.cn_list_age()
+            && let Some(object) = status.as_object_mut()
+        {
+            object.insert("cn_list_age_seconds".into(), json!(age.as_secs()));
+        }
+        status
+    }
+
     pub fn capture_dns_listening(&self, port: u16) -> bool {
         self.transparent
             .capture()
             .is_some_and(|capture| capture.dns_listening(port))
     }
 
+    pub fn capture_dns_listener_state(&self, port: u16) -> sempre_transparent::DnsListenerState {
+        self.transparent.capture().map_or(
+            sempre_transparent::DnsListenerState::Unavailable,
+            |capture| capture.dns_listener_state(port),
+        )
+    }
+
+    fn explicit_local_dns_port_configured(&self) -> bool {
+        let Ok(doc) = self.store.read() else {
+            return false;
+        };
+        let Some(active_id) = doc.active_profile_id.as_deref() else {
+            return false;
+        };
+        let Ok(catalog) = self.subscriptions.read() else {
+            return false;
+        };
+        catalog
+            .profiles
+            .iter()
+            .find(|profile| profile.id == active_id)
+            .and_then(|profile| profile.dns.pointer("/shared/localDnsPort"))
+            .and_then(Value::as_u64)
+            .is_some_and(|port| port != 0 && port != 53)
+    }
+
     pub(crate) fn adapt_openwrt_local_dns(&self, runtime_config: &Path) {
+        if self.explicit_local_dns_port_configured() {
+            return;
+        }
         let Ok(dhcp) = fs::read_to_string(DHCP_CONFIG) else {
             return;
         };
@@ -143,8 +205,6 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
             ManagerError::InvalidOperation(format!("encode capture settings: {error}"))
         })?;
         encoded.push(b'\n');
-        sempre_state::write_atomic(&self.store.layout().capture_settings, &encoded, 0o600)
-            .map_err(|error| ManagerError::io("write capture settings", error))?;
 
         let document = self.store.read()?;
         if document.runtime.state == RuntimeState::Running {
@@ -152,14 +212,32 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
                 self.withdraw_capture().await?;
             } else if let Some(capture) = self.transparent.capture()
                 && let Some(runtime_path) = document.runtime.runtime_config.as_deref()
-                && let Ok(data) = fs::read(runtime_path)
-                && let Ok(config) = serde_json::from_slice::<Value>(&data)
             {
+                let data = fs::read(runtime_path)
+                    .map_err(|error| ManagerError::io("read runtime configuration", error))?;
+                let config = serde_json::from_slice::<Value>(&data).map_err(|error| {
+                    ManagerError::InvalidOperation(format!("decode runtime configuration: {error}"))
+                })?;
                 let intent = CaptureIntent::from_config(normalized.clone(), &config)?;
-                capture.apply(&intent).await?;
+                let probe_ok = if intent.dns_port != intent.core_dns_port
+                    && capture.dns_listening(intent.dns_port)
+                {
+                    Some(
+                        sempre_transparent::probe_udp_dns(
+                            intent.dns_port,
+                            std::time::Duration::from_millis(1500),
+                        )
+                        .await,
+                    )
+                } else {
+                    None
+                };
+                capture.apply_with_dns_health(&intent, probe_ok).await?;
             }
         }
-        Ok((normalized, self.capture_status()))
+        sempre_state::write_atomic(&self.store.layout().capture_settings, &encoded, 0o600)
+            .map_err(|error| ManagerError::io("write capture settings", error))?;
+        Ok((normalized, self.capture_live_status().await))
     }
 
     pub async fn refresh_capture_geoip(&self) -> Result<Value, ManagerError> {

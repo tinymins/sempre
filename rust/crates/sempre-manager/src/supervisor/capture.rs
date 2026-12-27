@@ -77,8 +77,10 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
 
     /// Refreshes the domestic prefix list while the core runs. Never returns.
     pub(super) async fn maintain_cn_list(&self, plan: &RuntimePlan) {
-        let (Some(capture), Some(intent)) = (self.transparent.capture(), plan.capture.as_ref())
-        else {
+        if !self.store.layout().openwrt || self.transparent.capture().is_none() {
+            return std::future::pending().await;
+        }
+        let Some(capture) = self.transparent.capture() else {
             return std::future::pending().await;
         };
         loop {
@@ -86,7 +88,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
                 .cn_list_age()
                 .map_or(Duration::ZERO, |age| LIST_MAX_AGE.saturating_sub(age));
             sleep(due).await;
-            match self.refresh_cn_list(intent).await {
+            match self.refresh_cn_list(&plan.runtime_config).await {
                 Ok(()) => self.log_supervisor("GeoIP list updated"),
                 Err(error) => {
                     self.log_supervisor(&format!("GeoIP update failed; list kept: {error}"));
@@ -124,12 +126,28 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
             let Ok(Some(intent)) = self.capture_intent(&plan.runtime_config) else {
                 continue;
             };
-            if !capture.front_dns_needs_sync(&intent) {
+            let probe_ok = if intent.dns_port != intent.core_dns_port
+                && capture.dns_listening(intent.dns_port)
+            {
+                Some(
+                    sempre_transparent::probe_udp_dns(intent.dns_port, Duration::from_millis(1500))
+                        .await,
+                )
+            } else {
+                None
+            };
+            if !capture.front_dns_needs_sync_with_health(&intent, probe_ok) {
                 continue;
             }
             let _gate = self.runtime_rules_gate.lock().await;
-            match capture.apply(&intent).await {
-                Ok(()) => self.log_supervisor("front DNS listener changed; gateway capture synced"),
+            let Ok(Some(fresh_intent)) = self.capture_intent(&plan.runtime_config) else {
+                continue;
+            };
+            if !capture.front_dns_needs_sync_with_health(&fresh_intent, probe_ok) {
+                continue;
+            }
+            match capture.apply_with_dns_health(&fresh_intent, probe_ok).await {
+                Ok(()) => self.log_supervisor("front DNS health changed; gateway capture synced"),
                 Err(error) => {
                     self.log_supervisor(&format!("front DNS fallback sync failed: {error}"));
                 }
@@ -137,16 +155,18 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
         }
     }
 
-    async fn refresh_cn_list(&self, intent: &CaptureIntent) -> Result<(), ManagerError> {
+    async fn refresh_cn_list(&self, runtime_config: &Path) -> Result<(), ManagerError> {
         let Some(capture) = self.transparent.capture() else {
             return Ok(());
         };
-        let text = self
-            .fetch_cn_list(&intent.settings.geoip_update_url)
-            .await?;
+        let settings = CaptureSettings::load(&self.store.layout().capture_settings)?;
+        let text = self.fetch_cn_list(&settings.geoip_update_url).await?;
+        let _gate = self.runtime_rules_gate.lock().await;
         let previous = capture.read_cn_list();
         capture.install_cn_list(&text)?;
-        if let Err(error) = capture.apply(intent).await {
+        if let Some(intent) = self.capture_intent(runtime_config)?
+            && let Err(error) = capture.apply(&intent).await
+        {
             if let Some(previous) = previous {
                 capture.install_cn_list(&previous)?;
             }

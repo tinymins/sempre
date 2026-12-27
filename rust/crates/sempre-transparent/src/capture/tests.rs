@@ -151,6 +151,7 @@ fn script_matches_the_reference_rules() {
     let text = script(&Ruleset {
         tproxy_port: 7893,
         dns_port: 5553,
+        intercept_all_dns: false,
         lan_interfaces: vec!["br-lan".into()],
         local_nets: vec!["192.168.1.1/24".into()],
         gateways: vec!["192.168.1.1".into()],
@@ -342,10 +343,46 @@ async fn front_dns_falls_back_to_core_dns_until_listener_arrives() {
     assert_eq!(status["dns_fallback_reason"], "front-dns-unavailable");
     assert!(!fixture.controller.front_dns_needs_sync(&candidate));
 
+    std::fs::write(
+        &udp,
+        "  sl  local_address rem_address st\n 0: 0100007F:15B1 00000000:0000 07\n",
+    )
+    .unwrap();
+    assert!(fixture.controller.front_dns_needs_sync(&candidate));
+    fixture.controller.apply(&candidate).await.unwrap();
+    assert_eq!(
+        fixture.controller.status()["dns_fallback_reason"],
+        "front-dns-loopback-only"
+    );
+
     std::fs::write(&udp, listening).unwrap();
     assert!(fixture.controller.front_dns_needs_sync(&candidate));
     fixture.controller.apply(&candidate).await.unwrap();
     let restored = fixture.controller.status();
     assert_eq!(restored["dns_port"], 5553);
     assert_eq!(restored["dns_fallback"], false);
+    assert_eq!(restored["intercept_all_dns"], true);
+
+    assert!(
+        fixture
+            .controller
+            .front_dns_needs_sync_with_health(&candidate, Some(false))
+    );
+    fixture
+        .controller
+        .apply_with_dns_health(&candidate, Some(false))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.controller.status()["dns_fallback_reason"],
+        "front-dns-probe-failed"
+    );
+    assert_eq!(
+        discovery::lan_addresses(
+            "7: eth1    inet 10.0.0.2/24\n8: pppoe-wan    inet 1.2.3.4/32\n",
+            &["eth1".into()],
+            &["pppoe-wan".into()],
+        ),
+        vec![("eth1".to_owned(), "10.0.0.2/24".to_owned())]
+    );
 }

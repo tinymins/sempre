@@ -116,6 +116,15 @@ fn assert_direct_outbound_name(config: &Value, version: &str) {
 
 #[test]
 fn openwrt_uses_tproxy_local_dns_and_first_selector_member_across_versions() {
+    let custom_v11 = render_with_dns(
+        "sing-box",
+        true,
+        &json!({ "localDns": "127.0.0.1", "localDnsPort": 5353 }),
+    );
+    assert_eq!(
+        custom_v11["dns"]["servers"][0]["address"],
+        "udp://127.0.0.1:5353"
+    );
     for version in ["sing-box", "sing-box-v12", "sing-box-v13", "sing-box-v14"] {
         let config = render(version);
         let inbounds = config["inbounds"].as_array().expect("inbounds");
