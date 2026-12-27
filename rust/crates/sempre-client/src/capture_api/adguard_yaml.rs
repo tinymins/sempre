@@ -215,8 +215,8 @@ pub(super) fn build_or_update_yaml(
         Value::Sequence(vec![Value::String(format!("127.0.0.1:{local_port}"))]),
     );
 
-    ensure_ignored_domain(&mut root, "querylog", "localhost");
-    ensure_ignored_domain(&mut root, "statistics", "localhost");
+    ensure_ignored_domain(&mut root, "querylog", "sempre-probe.invalid");
+    ensure_ignored_domain(&mut root, "statistics", "sempre-probe.invalid");
 
     if !root.contains_key(key("schema_version")) {
         root.insert(key("schema_version"), Value::Number(20.into()));

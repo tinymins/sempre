@@ -112,11 +112,13 @@ fn is_ipv6_loopback(hex_addr: &str) -> bool {
     words[0] == 0 && words[1] == 0 && words[2] == 0 && words[3].to_ne_bytes() == [0, 0, 0, 1]
 }
 
-/// Sends a minimal `localhost` `A` query over UDP and requires a `NOERROR` or `NXDOMAIN` reply.
+/// Sends a minimal `sempre-probe.invalid` `A` query over UDP and requires a `NOERROR` or `NXDOMAIN`
+/// reply (avoiding `/etc/hosts` `localhost` short-circuits so broken upstreams return `SERVFAIL`).
 pub async fn probe_udp_dns(port: u16, wait: Duration) -> bool {
-    const QUERY: [u8; 27] = [
-        0x53, 0x45, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, b'l', b'o',
-        b'c', b'a', b'l', b'h', b'o', b's', b't', 0x00, 0x00, 0x01, 0x00, 0x01,
+    const QUERY: [u8; 38] = [
+        0x53, 0x45, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, b's', b'e',
+        b'm', b'p', b'r', b'e', b'-', b'p', b'r', b'o', b'b', b'e', 0x07, b'i', b'n', b'v', b'a',
+        b'l', b'i', b'd', 0x00, 0x00, 0x01, 0x00, 0x01,
     ];
     let Ok(socket) = UdpSocket::bind("127.0.0.1:0").await else {
         return false;
