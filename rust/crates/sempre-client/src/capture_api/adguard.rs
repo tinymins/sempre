@@ -17,10 +17,11 @@ use super::{
     DHCP_CONFIG,
     adguard_runtime::{
         INIT_SCRIPT, apply_yaml_transaction, cached_binary_version, find_binary,
-        is_adguard_running, read_uci, run_cmd, run_init,
+        is_adguard_running, is_autostart_enabled, read_uci, rollback_snapshot, run_init,
+        set_uci_enabled_if_present,
     },
     adguard_yaml::{
-        DEFAULT_DNS_PORT, DEFAULT_WEB_PORT, SetupParams, build_or_update_yaml,
+        DEFAULT_DNS_PORT, DEFAULT_WEB_PORT, SetupParams, build_or_update_yaml, extract_dns_port,
         extract_usernames_and_web_port, hash_bcrypt_password, reset_password_in_yaml,
     },
     resolve_core_dns_port,
@@ -109,20 +110,16 @@ pub(super) async fn system_status(state: &AppState) -> AdGuardSystemStatus {
     let (usernames, web_port) = yaml_text
         .as_deref()
         .map_or_else(|| (Vec::new(), None), extract_usernames_and_web_port);
-    let dns_port = yaml_text
-        .as_deref()
-        .and_then(|text| serde_yaml::from_str::<serde_json::Value>(text).ok())
-        .and_then(|doc| doc["dns"]["port"].as_u64())
-        .and_then(|port| u16::try_from(port).ok())
-        .filter(|port| *port != 0);
+    let dns_port = yaml_text.as_deref().and_then(extract_dns_port);
     let initialized = yaml_text.is_some() && (!usernames.is_empty() || dns_port.is_some());
     let running = is_adguard_running(state, dns_port, web_port).await;
+    let autostart = is_autostart_enabled(&uci).await;
     AdGuardSystemStatus {
         installed: binary.is_some() && init_script,
         binary_path: binary,
         version,
         init_script,
-        uci_enabled: uci.enabled,
+        uci_enabled: autostart,
         running,
         initialized,
         config_path: uci.config_file,
@@ -148,13 +145,22 @@ async fn setup_adguard(
     }
     let uci = read_uci();
     let existing = fs::read_to_string(&uci.config_file).ok();
-    let password_trimmed = input.admin_password.trim();
-    let password_hash = if password_trimmed.is_empty() {
+    let already_has_users = existing
+        .as_deref()
+        .is_some_and(|yaml| !extract_usernames_and_web_port(yaml).0.is_empty());
+    let password_hash = if already_has_users {
         None
     } else {
-        match hash_bcrypt_password(password_trimmed) {
-            Ok(hash) => Some(hash),
-            Err(msg) => return api_error(StatusCode::BAD_REQUEST, "ADGUARD_INVALID_PASSWORD", msg),
+        let password_trimmed = input.admin_password.trim();
+        if password_trimmed.is_empty() {
+            None
+        } else {
+            match hash_bcrypt_password(password_trimmed) {
+                Ok(hash) => Some(hash),
+                Err(msg) => {
+                    return api_error(StatusCode::BAD_REQUEST, "ADGUARD_INVALID_PASSWORD", msg);
+                }
+            }
         }
     };
     let username = input.admin_username.trim();
@@ -179,24 +185,34 @@ async fn setup_adguard(
         Err(msg) => return api_error(StatusCode::BAD_REQUEST, "ADGUARD_SETUP_INVALID", msg),
     };
 
-    if let Err((code, msg)) =
-        apply_yaml_transaction(&uci, &rendered, true, Some(input.dns_port)).await
-    {
-        return transaction_error(code, msg);
-    }
+    let snapshot = match apply_yaml_transaction(&uci, &rendered, true, Some(input.dns_port)).await {
+        Ok(snap) => snap,
+        Err((code, msg)) => return transaction_error(code, msg),
+    };
 
-    if let Ok(mut capture_settings) = state.manager.capture_settings() {
-        capture_settings.front_dns_port = Some(input.dns_port);
-        capture_settings.intercept_all_dns = true;
-        if let Err(error) = state
-            .manager
-            .update_capture_settings(capture_settings)
-            .await
-        {
+    match state.manager.capture_settings() {
+        Ok(mut capture_settings) => {
+            capture_settings.front_dns_port = Some(input.dns_port);
+            capture_settings.intercept_all_dns = true;
+            if let Err(error) = state
+                .manager
+                .update_capture_settings(capture_settings)
+                .await
+            {
+                let rb = rollback_snapshot(&snapshot).await;
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "CAPTURE_SWITCH_FAILED",
+                    format!("{error}.{rb}"),
+                );
+            }
+        }
+        Err(error) => {
+            let rb = rollback_snapshot(&snapshot).await;
             return api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "CAPTURE_SWITCH_FAILED",
-                error.to_string(),
+                format!("{error}.{rb}"),
             );
         }
     }
@@ -213,14 +229,12 @@ async fn control_service(
     let uci = read_uci();
     let adg_port = fs::read_to_string(&uci.config_file)
         .ok()
-        .and_then(|text| serde_yaml::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|doc| doc["dns"]["port"].as_u64())
-        .and_then(|p| u16::try_from(p).ok());
+        .as_deref()
+        .and_then(extract_dns_port);
 
     match input.action.as_str() {
         "start" | "restart" => {
-            let _ = run_cmd("uci", &["set", "adguardhome.config.enabled=1"]).await;
-            let _ = run_cmd("uci", &["commit", "adguardhome"]).await;
+            set_uci_enabled_if_present(true).await;
             let _ = run_init("enable").await;
             if let Err(msg) = run_init(&input.action).await {
                 return api_error(
@@ -249,8 +263,7 @@ async fn control_service(
             }
             let _ = run_init("stop").await;
             let _ = run_init("disable").await;
-            let _ = run_cmd("uci", &["set", "adguardhome.config.enabled=0"]).await;
-            let _ = run_cmd("uci", &["commit", "adguardhome"]).await;
+            set_uci_enabled_if_present(false).await;
         }
         other => {
             return api_error(
@@ -323,15 +336,35 @@ async fn put_yaml(
         );
     }
     let uci = read_uci();
-    let dns_port = serde_yaml::from_str::<serde_json::Value>(&input.content)
+    let old_dns_port = fs::read_to_string(&uci.config_file)
         .ok()
-        .and_then(|doc| doc["dns"]["port"].as_u64())
-        .and_then(|port| u16::try_from(port).ok())
-        .filter(|port| *port != 0);
-    if let Err((code, msg)) = apply_yaml_transaction(&uci, &input.content, false, dns_port).await {
-        return transaction_error(code, msg);
+        .as_deref()
+        .and_then(extract_dns_port);
+    let new_dns_port = extract_dns_port(&input.content);
+    let probe_port = new_dns_port.filter(|port| *port != 53);
+
+    let snapshot = match apply_yaml_transaction(&uci, &input.content, false, probe_port).await {
+        Ok(snap) => snap,
+        Err((code, msg)) => return transaction_error(code, msg),
+    };
+
+    if let Some(new_port) = probe_port
+        && let Ok(mut cap) = state.manager.capture_settings()
+        && cap.front_dns_port.is_some()
+        && cap.front_dns_port == old_dns_port
+        && cap.front_dns_port != Some(new_port)
+    {
+        cap.front_dns_port = Some(new_port);
+        if let Err(error) = state.manager.update_capture_settings(cap).await {
+            let rb = rollback_snapshot(&snapshot).await;
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "CAPTURE_SWITCH_FAILED",
+                format!("{error}.{rb}"),
+            );
+        }
     }
-    Json(system_status(&state).await).into_response()
+    super::get_capture(State(state)).await
 }
 
 fn transaction_error(code: &'static str, msg: String) -> Response {

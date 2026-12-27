@@ -6,6 +6,8 @@ use serde_yaml::{Mapping, Value};
 pub(super) const DEFAULT_CONFIG_PATH: &str = "/etc/adguardhome/adguardhome.yaml";
 pub(super) const DEFAULT_DNS_PORT: u16 = 5553;
 pub(super) const DEFAULT_WEB_PORT: u16 = 3000;
+const PROBE_DOMAIN: &str = "sempre-probe.alt";
+const LEGACY_PROBE_DOMAINS: [&str; 2] = ["localhost", "sempre-probe.invalid"];
 const FORBIDDEN_CONFIG_DIRS: [&str; 14] = [
     "",
     "/",
@@ -25,7 +27,8 @@ const FORBIDDEN_CONFIG_DIRS: [&str; 14] = [
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct AdGuardUci {
-    pub enabled: bool,
+    /// `None` when `/etc/config/adguardhome` omits `option enabled` (vanilla `OpenWrt`).
+    pub enabled: Option<bool>,
     pub config_file: String,
     pub user: String,
     pub group: String,
@@ -35,7 +38,7 @@ pub(super) struct AdGuardUci {
 impl Default for AdGuardUci {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: None,
             config_file: DEFAULT_CONFIG_PATH.into(),
             user: "adguardhome".into(),
             group: "adguardhome".into(),
@@ -86,7 +89,7 @@ pub(super) fn parse_uci(text: &str) -> AdGuardUci {
             continue;
         }
         match (kind, key) {
-            ("option", "enabled") => out.enabled = matches!(value, "1" | "true" | "yes"),
+            ("option", "enabled") => out.enabled = Some(matches!(value, "1" | "true" | "yes")),
             ("option", "config_file" | "config") => value.clone_into(&mut out.config_file),
             ("option", "user") => value.clone_into(&mut out.user),
             ("option", "group") => value.clone_into(&mut out.group),
@@ -162,12 +165,21 @@ pub(super) fn build_or_update_yaml(
         Value::String(format!("{host_part}:{}", params.web_port)),
     );
 
-    if let (Some(username), Some(hash)) = (params.admin_username, params.admin_password_hash) {
-        upsert_setup_user(&mut root, username, hash);
-    } else if !has_any_user(&root) {
-        return Err(
-            "AdGuard Home is not initialized yet; provide an admin username and password".into(),
-        );
+    if !has_any_user(&root) {
+        let Some((username, hash)) = params
+            .admin_username
+            .filter(|name| !name.trim().is_empty())
+            .zip(params.admin_password_hash)
+        else {
+            return Err(
+                "AdGuard Home is not initialized yet; provide an admin username and password"
+                    .into(),
+            );
+        };
+        let mut entry = Mapping::new();
+        entry.insert(key("name"), Value::String(username.trim().to_owned()));
+        entry.insert(key("password"), Value::String(hash.to_owned()));
+        root.insert(key("users"), Value::Sequence(vec![Value::Mapping(entry)]));
     }
 
     let local_port = if params.dnsmasq_port == 0 {
@@ -215,8 +227,8 @@ pub(super) fn build_or_update_yaml(
         Value::Sequence(vec![Value::String(format!("127.0.0.1:{local_port}"))]),
     );
 
-    ensure_ignored_domain(&mut root, "querylog", "sempre-probe.invalid");
-    ensure_ignored_domain(&mut root, "statistics", "sempre-probe.invalid");
+    ensure_ignored_domain(&mut root, "querylog", PROBE_DOMAIN);
+    ensure_ignored_domain(&mut root, "statistics", PROBE_DOMAIN);
 
     if !root.contains_key(key("schema_version")) {
         root.insert(key("schema_version"), Value::Number(20.into()));
@@ -301,31 +313,18 @@ pub(super) fn extract_usernames_and_web_port(yaml: &str) -> (Vec<String>, Option
     (usernames, web_port)
 }
 
+pub(super) fn extract_dns_port(yaml: &str) -> Option<u16> {
+    serde_yaml::from_str::<serde_json::Value>(yaml)
+        .ok()
+        .and_then(|doc| doc["dns"]["port"].as_u64())
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0)
+}
+
 fn has_any_user(root: &Mapping) -> bool {
     root.get(key("users"))
         .and_then(Value::as_sequence)
         .is_some_and(|users| !users.is_empty())
-}
-
-fn upsert_setup_user(root: &mut Mapping, username: &str, password_hash: &str) {
-    let mut entry = Mapping::new();
-    entry.insert(key("name"), Value::String(username.to_owned()));
-    entry.insert(key("password"), Value::String(password_hash.to_owned()));
-    let Some(existing) = root.get_mut(key("users")).and_then(Value::as_sequence_mut) else {
-        root.insert(key("users"), Value::Sequence(vec![Value::Mapping(entry)]));
-        return;
-    };
-    if let Some(slot) = existing.iter_mut().find(|item| {
-        item.get("name")
-            .and_then(Value::as_str)
-            .is_some_and(|name| name == username)
-    }) {
-        *slot = Value::Mapping(entry);
-    } else if existing.is_empty() {
-        existing.push(Value::Mapping(entry));
-    } else {
-        existing[0] = Value::Mapping(entry);
-    }
 }
 
 fn ensure_ignored_domain(root: &mut Mapping, section_name: &str, domain: &str) {
@@ -335,13 +334,18 @@ fn ensure_ignored_domain(root: &mut Mapping, section_name: &str, domain: &str) {
     if !section.get(&k).is_some_and(Value::is_sequence) {
         section.insert(k.clone(), Value::Sequence(Vec::new()));
     }
-    if let Some(seq) = section.get_mut(&k).and_then(Value::as_sequence_mut)
-        && !seq.iter().any(|item| {
+    if let Some(seq) = section.get_mut(&k).and_then(Value::as_sequence_mut) {
+        seq.retain(|item| {
+            !item
+                .as_str()
+                .is_some_and(|existing| LEGACY_PROBE_DOMAINS.contains(&existing))
+        });
+        if !seq.iter().any(|item| {
             item.as_str()
                 .is_some_and(|d| d.eq_ignore_ascii_case(domain))
-        })
-    {
-        seq.push(Value::String(domain.to_owned()));
+        }) {
+            seq.push(Value::String(domain.to_owned()));
+        }
     }
 }
 
@@ -369,10 +373,13 @@ mod tests {
         assert!(validate_safe_config_path("/etc/adguardhome/adguardhome.yaml").is_ok());
         assert!(validate_safe_config_path("/etc/AdGuardHome.yaml").is_err());
 
+        let vanilla_uci = parse_uci("config adguardhome 'config'\n");
+        assert_eq!(vanilla_uci.enabled, None);
+
         let uci = parse_uci(
             "config adguardhome 'config'\n\toption enabled '1'\n\toption config_file '/etc/adguardhome/adguardhome.yaml'\n\tlist jail_mount '/etc/domains-min.txt'\n",
         );
-        assert!(uci.enabled);
+        assert_eq!(uci.enabled, Some(true));
         assert_eq!(uci.config_file, "/etc/adguardhome/adguardhome.yaml");
         assert_eq!(uci.jail_mounts, vec!["/etc/domains-min.txt"]);
 
@@ -393,6 +400,7 @@ mod tests {
             },
         )
         .expect("initial yaml");
+        let other_hash = hash_bcrypt_password("OtherPass99!").expect("other hash");
         let re_synced = build_or_update_yaml(
             Some(&created),
             &SetupParams {
@@ -401,11 +409,11 @@ mod tests {
                 core_dns_port: 1053,
                 dnsmasq_port: 53,
                 keep_upstream_file: false,
-                admin_username: None,
-                admin_password_hash: None,
+                admin_username: Some("other_user"),
+                admin_password_hash: Some(&other_hash),
             },
         )
-        .expect("resync web port");
+        .expect("resync web port without touching existing admin");
         let (users, web_port) = extract_usernames_and_web_port(&re_synced);
         assert_eq!(users, vec!["admin"]);
         assert_eq!(web_port, Some(3080));
@@ -418,6 +426,10 @@ mod tests {
         assert_eq!(doc["users"][0]["name"].as_str(), Some("admin"));
         assert_eq!(doc["querylog"]["ignored_enabled"].as_bool(), Some(true));
         assert_eq!(doc["statistics"]["ignored_enabled"].as_bool(), Some(true));
+        assert_eq!(
+            doc["querylog"]["ignored"][0].as_str(),
+            Some("sempre-probe.alt")
+        );
         assert!(
             bcrypt::verify(
                 "NewPass789!",

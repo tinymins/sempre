@@ -21,6 +21,14 @@ const BIN_CANDIDATES: [&str; 2] = ["/usr/bin/AdGuardHome", "/opt/AdGuardHome/AdG
 type VersionCache = (String, Option<SystemTime>, String);
 type FileCacheEntry = (Option<SystemTime>, u64, String);
 
+pub(super) struct AdGuardRollbackSnapshot {
+    uci: AdGuardUci,
+    prev_yaml: Option<String>,
+    prev_uci_raw: Option<String>,
+    prev_init_enabled: bool,
+    was_running: bool,
+}
+
 fn version_cache() -> &'static Mutex<Option<VersionCache>> {
     static CACHE: OnceLock<Mutex<Option<VersionCache>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
@@ -79,6 +87,25 @@ pub(super) fn read_uci() -> AdGuardUci {
     fs::read_to_string(ADGUARD_UCI)
         .ok()
         .map_or_else(AdGuardUci::default, |text| parse_uci(&text))
+}
+
+/// Evaluates effective autostart across `OhMyWrt`, `ImmortalWrt`, and vanilla `OpenWrt`.
+pub(super) async fn is_autostart_enabled(uci: &AdGuardUci) -> bool {
+    if !Path::new(INIT_SCRIPT).is_file() {
+        return false;
+    }
+    let init_enabled = run_init("enabled").await.is_ok();
+    if !init_enabled {
+        return false;
+    }
+    if let Some(uci_flag) = uci.enabled {
+        return uci_flag;
+    }
+    // Modern OpenWrt `adguardhome.init` defaults `enabled:bool:0` when omitted; older scripts omit it.
+    let requires_uci_flag = read_cached_text(INIT_SCRIPT).is_some_and(|script| {
+        script.contains("'enabled:bool:0'") || script.contains("\"enabled:bool:0\"")
+    });
+    !requires_uci_flag
 }
 
 pub(super) fn find_binary() -> Option<String> {
@@ -142,47 +169,49 @@ pub(super) async fn write_adguard_yaml(uci: &AdGuardUci, yaml: &str) -> Result<(
     Ok(())
 }
 
-/// Atomically applies a validated `AdGuard Home` YAML configuration and rolls back on failure.
+/// Atomically applies a validated `AdGuard Home` YAML configuration and returns a rollback snapshot.
 pub(super) async fn apply_yaml_transaction(
     uci: &AdGuardUci,
     new_yaml: &str,
     force_enable_and_start: bool,
     verify_dns_port: Option<u16>,
-) -> Result<(), (&'static str, String)> {
+) -> Result<AdGuardRollbackSnapshot, (&'static str, String)> {
     validate_safe_config_path(&uci.config_file)
         .map_err(|msg| ("ADGUARD_UNSAFE_CONFIG_PATH", msg))?;
     validate_yaml_with_binary(new_yaml)
         .await
         .map_err(|msg| ("ADGUARD_CONFIG_CHECK_FAILED", msg))?;
 
-    let prev_yaml = fs::read_to_string(&uci.config_file).ok();
-    let prev_uci_enabled = uci.enabled;
-    let was_running = process_running().await;
-    let should_run = force_enable_and_start || was_running;
+    let snapshot = AdGuardRollbackSnapshot {
+        uci: uci.clone(),
+        prev_yaml: fs::read_to_string(&uci.config_file).ok(),
+        prev_uci_raw: fs::read_to_string(ADGUARD_UCI).ok(),
+        prev_init_enabled: Path::new(INIT_SCRIPT).is_file() && run_init("enabled").await.is_ok(),
+        was_running: process_running().await,
+    };
+    let should_run = force_enable_and_start || snapshot.was_running;
 
-    if was_running {
+    if snapshot.was_running {
         let _ = run_init("stop").await;
     }
     if let Err(msg) = write_adguard_yaml(uci, new_yaml).await {
-        let rb = rollback_adguard(uci, prev_yaml.as_deref(), prev_uci_enabled, was_running).await;
+        let rb = rollback_snapshot(&snapshot).await;
         return Err(("ADGUARD_WRITE_FAILED", format!("{msg}{rb}")));
     }
 
     if force_enable_and_start {
         if let Err(msg) = enable_uci_and_start(uci, new_yaml).await {
-            let rb =
-                rollback_adguard(uci, prev_yaml.as_deref(), prev_uci_enabled, was_running).await;
+            let rb = rollback_snapshot(&snapshot).await;
             return Err(("ADGUARD_START_FAILED", format!("{msg}{rb}")));
         }
     } else if should_run && let Err(msg) = run_init("start").await {
-        let rb = rollback_adguard(uci, prev_yaml.as_deref(), prev_uci_enabled, was_running).await;
+        let rb = rollback_snapshot(&snapshot).await;
         return Err(("ADGUARD_START_FAILED", format!("{msg}{rb}")));
     }
 
     if should_run {
         if !wait_for_process().await {
-            let rb =
-                rollback_adguard(uci, prev_yaml.as_deref(), prev_uci_enabled, was_running).await;
+            let rb = rollback_snapshot(&snapshot).await;
             return Err((
                 "ADGUARD_YAML_ROLLED_BACK",
                 format!("AdGuard Home failed to start with the new configuration.{rb}"),
@@ -191,55 +220,77 @@ pub(super) async fn apply_yaml_transaction(
         if let Some(port) = verify_dns_port
             && !wait_for_adguard_dns(port).await
         {
-            let rb =
-                rollback_adguard(uci, prev_yaml.as_deref(), prev_uci_enabled, was_running).await;
+            let rb = rollback_snapshot(&snapshot).await;
             return Err((
                 "ADGUARD_DNS_PROBE_FAILED",
                 format!("AdGuard Home did not answer UDP DNS queries on port {port}.{rb}"),
             ));
         }
     }
-    Ok(())
+    Ok(snapshot)
 }
 
-async fn rollback_adguard(
-    uci: &AdGuardUci,
-    prev_yaml: Option<&str>,
-    prev_uci_enabled: bool,
-    was_running: bool,
-) -> String {
+/// Restores `adguardhome.yaml`, `/etc/config/adguardhome` (including `jail_mount` and `enabled`),
+/// `procd` `init.d` autostart symlink, and running state cleanly across all firmwares.
+pub(super) async fn rollback_snapshot(snap: &AdGuardRollbackSnapshot) -> String {
     let _ = run_init("stop").await;
-    let file_ok = match prev_yaml {
-        Some(prev) => write_adguard_yaml(uci, prev).await.is_ok(),
-        None => fs::remove_file(&uci.config_file).is_ok(),
+    let file_ok = match snap.prev_yaml.as_deref() {
+        Some(prev) => write_adguard_yaml(&snap.uci, prev).await.is_ok(),
+        None => match fs::remove_file(&snap.uci.config_file) {
+            Ok(()) => true,
+            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        },
     };
-    let flag = if prev_uci_enabled { "1" } else { "0" };
-    let _ = run_cmd(
-        "uci",
-        &["set", &format!("adguardhome.config.enabled={flag}")],
-    )
-    .await;
-    let _ = run_cmd("uci", &["commit", "adguardhome"]).await;
-    let _ = run_init(if prev_uci_enabled {
+    let uci_ok = match snap.prev_uci_raw.as_deref() {
+        Some(raw) => {
+            sempre_state::write_atomic(Path::new(ADGUARD_UCI), raw.as_bytes(), 0o644).is_ok()
+        }
+        None => match fs::remove_file(ADGUARD_UCI) {
+            Ok(()) => true,
+            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        },
+    };
+    let _ = run_init(if snap.prev_init_enabled {
         "enable"
     } else {
         "disable"
     })
     .await;
-    let run_ok = if was_running {
+    let run_ok = if snap.was_running {
         run_init("start").await.is_ok() && wait_for_process().await
     } else {
         true
     };
-    if file_ok && run_ok {
+    if file_ok && uci_ok && run_ok {
         " Rolled back to the previous AdGuard Home state.".into()
     } else {
         " Warning: automatic rollback did not complete cleanly; inspect AdGuard Home status.".into()
     }
 }
 
+pub(super) async fn set_uci_enabled_if_present(enabled: bool) {
+    if !Path::new(ADGUARD_UCI).is_file() {
+        return;
+    }
+    let uci = read_uci();
+    let requires_uci_flag = uci.enabled.is_some()
+        || read_cached_text(INIT_SCRIPT).is_some_and(|script| {
+            script.contains("'enabled:bool:0'") || script.contains("\"enabled:bool:0\"")
+        });
+    if requires_uci_flag {
+        let val = if enabled { "1" } else { "0" };
+        let _ = run_cmd(
+            "uci",
+            &["set", &format!("adguardhome.config.enabled={val}")],
+        )
+        .await;
+        let _ = run_cmd("uci", &["commit", "adguardhome"]).await;
+    }
+}
+
 async fn enable_uci_and_start(uci: &AdGuardUci, yaml: &str) -> Result<(), String> {
-    if let Ok(doc) = serde_yaml::from_str::<serde_json::Value>(yaml)
+    if Path::new(ADGUARD_UCI).is_file()
+        && let Ok(doc) = serde_yaml::from_str::<serde_json::Value>(yaml)
         && let Some(ext_file) = doc["dns"]["upstream_dns_file"]
             .as_str()
             .map(str::trim)
@@ -259,10 +310,10 @@ async fn enable_uci_and_start(uci: &AdGuardUci, yaml: &str) -> Result<(), String
                 ],
             )
             .await;
+            let _ = run_cmd("uci", &["commit", "adguardhome"]).await;
         }
     }
-    let _ = run_cmd("uci", &["set", "adguardhome.config.enabled=1"]).await;
-    let _ = run_cmd("uci", &["commit", "adguardhome"]).await;
+    set_uci_enabled_if_present(true).await;
     let _ = run_init("enable").await;
     run_init("start").await
 }

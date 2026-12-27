@@ -90,13 +90,13 @@ export function OpenwrtAdGuardPanel({ snapshot, onSynced }: Props) {
 
   const saveYamlMutation = useMutation({
     mutationFn: () =>
-      api<AdGuardSystemStatus>(session!, '/adguard/yaml', {
+      api<CaptureSnapshot>(session!, '/adguard/yaml', {
         method: 'PUT',
         body: JSON.stringify({ content: yamlText }),
       }),
-    onSuccess: (nextSys) => {
-      queryClient.setQueryData(['capture'], { ...snapshot, adguard_system: nextSys })
-      void queryClient.invalidateQueries({ queryKey: ['capture'] })
+    onSuccess: (next) => {
+      queryClient.setQueryData(['capture'], next)
+      onSynced(next)
       setYamlOpen(false)
       toast.success(zh ? 'YAML 配置已通过校验并重启生效。' : 'YAML validated and applied.')
     },
@@ -244,14 +244,22 @@ export function OpenwrtAdGuardPanel({ snapshot, onSynced }: Props) {
               <InputNumber className="w-full" min={1} max={65535} value={setupWebPort} onChange={(v) => setSetupWebPort(typeof v === 'number' ? v : 3000)} />
             </Field>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={zh ? 'ADG 管理员用户名' : 'ADG admin username'}>
-              <Input value={setupUser} onChange={(e) => setSetupUser(e.target.value)} placeholder="admin" />
-            </Field>
-            <Field label={sys.initialized ? (zh ? '新密码（留空保持原密码）' : 'New password (empty = keep)') : (zh ? '初始管理员密码（至少 6 位）' : 'Initial password (min 6 chars)')}>
-              <Password value={setupPass} onChange={(e) => setSetupPass(e.target.value)} placeholder={sys.initialized ? (zh ? '留空不修改密码' : 'Keep existing') : '••••••••'} />
-            </Field>
-          </div>
+          {!sys.initialized ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label={zh ? 'ADG 初始管理员用户名' : 'Initial ADG admin username'}>
+                <Input value={setupUser} onChange={(e) => setSetupUser(e.target.value)} placeholder="admin" />
+              </Field>
+              <Field label={zh ? '初始管理员密码（至少 6 位）' : 'Initial password (min 6 chars)'}>
+                <Password value={setupPass} onChange={(e) => setSetupPass(e.target.value)} placeholder="••••••••" />
+              </Field>
+            </div>
+          ) : (
+            <p className="text-xs text-[var(--muted)]">
+              {zh
+                ? '已保留现有 AdGuard Home 管理员账户与过滤规则不变；如需修改密码请使用主界面的「重置密码」按钮。'
+                : 'Existing AdGuard Home admin accounts and filtering rules are kept untouched; use Reset Password to change credentials.'}
+            </p>
+          )}
           {topo.adguard.upstream_dns_file ? (
             <Checkbox checked={keepExtFile} onChange={(e) => setKeepExtFile(e.target.checked)}>
               {zh ? `保留当前外部上游文件 (${topo.adguard.upstream_dns_file}) 并自动挂载 ujail` : `Keep existing upstream_dns_file (${topo.adguard.upstream_dns_file})`}

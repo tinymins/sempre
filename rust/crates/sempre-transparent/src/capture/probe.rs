@@ -1,5 +1,10 @@
 //! Socket table inspection, active UDP DNS probing, and live kernel rule verification.
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    sync::atomic::{AtomicU8, Ordering},
+    time::Duration,
+};
 
 use serde_json::{Value, json};
 use tokio::{net::UdpSocket, time::timeout};
@@ -112,18 +117,18 @@ fn is_ipv6_loopback(hex_addr: &str) -> bool {
     words[0] == 0 && words[1] == 0 && words[2] == 0 && words[3].to_ne_bytes() == [0, 0, 0, 1]
 }
 
-/// Sends a minimal `sempre-probe.invalid` `A` query over UDP and requires a `NOERROR` or `NXDOMAIN`
-/// reply (avoiding `/etc/hosts` `localhost` short-circuits so broken upstreams return `SERVFAIL`).
+/// Sends a minimal rotating `p0..p7.sempre-probe.alt` `A` query over UDP and requires a
+/// `NOERROR` or `NXDOMAIN` reply. Rotating 8 RFC 9476 `.alt` labels at 60s intervals spans
+/// 480s (> 300s `FakeIP` TTL), bypassing `AdGuard Home` cache and RFC 6761 `.invalid`
+/// short-circuits while reusing at most 8 `FakeIP` slots without WAN dependency.
 pub async fn probe_udp_dns(port: u16, wait: Duration) -> bool {
-    const QUERY: [u8; 38] = [
-        0x53, 0x45, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, b's', b'e',
-        b'm', b'p', b'r', b'e', b'-', b'p', b'r', b'o', b'b', b'e', 0x07, b'i', b'n', b'v', b'a',
-        b'l', b'i', b'd', 0x00, 0x00, 0x01, 0x00, 0x01,
-    ];
+    static PROBE_SLOT: AtomicU8 = AtomicU8::new(0);
+    let slot = PROBE_SLOT.fetch_add(1, Ordering::Relaxed) & 7;
+    let query = build_probe_query(slot);
     let Ok(socket) = UdpSocket::bind("127.0.0.1:0").await else {
         return false;
     };
-    if socket.send_to(&QUERY, ("127.0.0.1", port)).await.is_err() {
+    if socket.send_to(&query, ("127.0.0.1", port)).await.is_err() {
         return false;
     }
     let mut buf = [0_u8; 512];
@@ -131,6 +136,15 @@ pub async fn probe_udp_dns(port: u16, wait: Duration) -> bool {
         return false;
     };
     valid_dns_probe_response(&buf[..len])
+}
+
+pub(super) const fn build_probe_query(slot: u8) -> [u8; 37] {
+    let digit = b'0' + (slot & 7);
+    [
+        0x53, 0x45, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, b'p', digit,
+        0x0c, b's', b'e', b'm', b'p', b'r', b'e', b'-', b'p', b'r', b'o', b'b', b'e', 0x03, b'a',
+        b'l', b't', 0x00, 0x00, 0x01, 0x00, 0x01,
+    ]
 }
 
 pub(super) fn valid_dns_probe_response(packet: &[u8]) -> bool {

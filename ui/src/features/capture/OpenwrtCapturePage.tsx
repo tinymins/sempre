@@ -150,7 +150,20 @@ export function OpenwrtCapturePage() {
         ) : null}
       </Card>
 
-      <OpenwrtAdGuardPanel snapshot={query.data} onSynced={() => setEdited(null)} />
+      <OpenwrtAdGuardPanel
+        snapshot={query.data}
+        onSynced={(next) =>
+          setEdited((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  front_dns_port: next.settings.front_dns_port,
+                  intercept_all_dns: next.settings.intercept_all_dns,
+                }
+              : null,
+          )
+        }
+      />
 
       <Card className="space-y-4 p-4 md:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
