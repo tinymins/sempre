@@ -21,6 +21,9 @@ pub(crate) async fn run(options: bootstrap::Options<'_>) -> Result<(), ClientErr
     install_executable(&source, &layout)?;
     install_adjacent_core(&source, &layout)?;
     let manager = Manager::new(Store::new(layout.clone()))?;
+    if let Err(error) = manager.adopt_firmware_core().await {
+        tracing::warn!(%error, "firmware core is unavailable during installation");
+    }
     install_adjacent_ui(&source, &layout)?;
     bootstrap::prepare(&manager, options).await?;
     sempre_service::install(&layout.service_executable, &layout.home).await?;

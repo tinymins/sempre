@@ -123,10 +123,10 @@ const SharedForm = ({ merged, readOnly, features, checkFakeIpRange, onUseRecomme
         <>
           <SectionTitle title="FakeIP" />
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <FieldRow label={t("proxy.form.dnsFakeipEnabled")}><Switch size="small" checked={merged.fakeipEnabled} disabled={disabled} onChange={(next) => onFieldChange("fakeipEnabled", next)} /></FieldRow>
+            <FieldRow label={t("proxy.form.dnsFakeipEnabled")}><Switch size="small" checked={!supported.has("dns.remote_upstream") ? true : merged.fakeipEnabled} disabled={disabled || !supported.has("dns.remote_upstream")} onChange={(next) => onFieldChange("fakeipEnabled", next)} /></FieldRow>
             <FieldRow label={t("proxy.form.dnsFakeipTtl")}><InputNumber className="w-full" min={0} value={merged.fakeipTtl} disabled={disabled} onChange={(next) => onFieldChange("fakeipTtl", next)} /></FieldRow>
-            <FieldRow label={t("proxy.form.dnsFakeipIpv4Range")}><FakeIpRangeInput label={t("proxy.form.dnsFakeipIpv4Range")} value={merged.fakeipIpv4Range} enabled={merged.fakeipEnabled !== false} disabled={disabled} check={checkFakeIpRange} onApplyRecommendation={onUseRecommendedRange ? next => onUseRecommendedRange("fakeipIpv4Range", next) : undefined} onChange={next => onFieldChange("fakeipIpv4Range", next)} /></FieldRow>
-            <FieldRow label={t("proxy.form.dnsFakeipIpv6Range")}><FakeIpRangeInput label={t("proxy.form.dnsFakeipIpv6Range")} value={merged.fakeipIpv6Range} enabled={merged.fakeipEnabled !== false} disabled={disabled} check={checkFakeIpRange} onApplyRecommendation={onUseRecommendedRange ? next => onUseRecommendedRange("fakeipIpv6Range", next) : undefined} onChange={next => onFieldChange("fakeipIpv6Range", next)} /></FieldRow>
+            <FieldRow label={t("proxy.form.dnsFakeipIpv4Range")}><FakeIpRangeInput label={t("proxy.form.dnsFakeipIpv4Range")} value={merged.fakeipIpv4Range} enabled={!supported.has("dns.remote_upstream") || merged.fakeipEnabled !== false} disabled={disabled} check={checkFakeIpRange} onApplyRecommendation={onUseRecommendedRange ? next => onUseRecommendedRange("fakeipIpv4Range", next) : undefined} onChange={next => onFieldChange("fakeipIpv4Range", next)} /></FieldRow>
+            <FieldRow label={t("proxy.form.dnsFakeipIpv6Range")}><FakeIpRangeInput label={t("proxy.form.dnsFakeipIpv6Range")} value={merged.fakeipIpv6Range} enabled={!supported.has("dns.remote_upstream") || merged.fakeipEnabled !== false} disabled={disabled} check={checkFakeIpRange} onApplyRecommendation={onUseRecommendedRange ? next => onUseRecommendedRange("fakeipIpv6Range", next) : undefined} onChange={next => onFieldChange("fakeipIpv6Range", next)} /></FieldRow>
           </div>
         </>
       ) : null}

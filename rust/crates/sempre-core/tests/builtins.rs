@@ -111,7 +111,9 @@ fn openwrt_editors_only_offer_what_a_router_applies() {
             feature != "private_access"
                 && feature != "dns.system_takeover"
                 && feature != "inbound.local_proxy"
-                && !feature.starts_with("transparent."),
+                && !feature.starts_with("transparent.")
+                && !feature.starts_with("dns.remote_")
+                && !feature.starts_with("dns.bootstrap_"),
             "{feature}"
         );
     }

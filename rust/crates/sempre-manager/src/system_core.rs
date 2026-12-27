@@ -11,7 +11,11 @@ use sempre_state::{Document, Installation, Layout, Selection};
 use crate::{Manager, ManagerError, VersionRunner};
 
 const FIRMWARE_CORE: &str = "sing-box";
-const FIRMWARE_CORE_PATHS: [&str; 2] = ["/usr/bin/sing-box", "/etc/sing-box/sing-box"];
+const FIRMWARE_CORE_PATHS: [&str; 3] = [
+    "/usr/bin/sing-box",
+    "/etc/sing-box/sing-box",
+    "/etc/sb/sing-box",
+];
 const FIRMWARE_SOURCE: &str = "firmware";
 const STABLE: &str = "stable";
 

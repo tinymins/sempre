@@ -74,6 +74,8 @@ fn sing_box(version: Option<&str>, target: &Target) -> Capabilities {
                 && feature != f::DNS_SYSTEM_TAKEOVER
                 && feature != f::LOCAL_PROXY
                 && !feature.starts_with("transparent.")
+                && !feature.starts_with("dns.remote_")
+                && !feature.starts_with("dns.bootstrap_")
         });
     }
     Capabilities {

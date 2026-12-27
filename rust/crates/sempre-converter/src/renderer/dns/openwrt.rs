@@ -4,7 +4,8 @@ use crate::Target;
 
 use super::{SharedDns, modern_local};
 
-const PRIVATE_CIDRS: [&str; 4] = [
+const PRIVATE_CIDRS: [&str; 5] = [
+    "0.0.0.0/8",
     "127.0.0.0/8",
     "10.0.0.0/8",
     "172.16.0.0/12",
