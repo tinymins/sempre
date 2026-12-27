@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
-import { Activity, Cable, ChartNoAxesCombined, CircleGauge, Cpu, DatabaseZap, Gauge, Globe2, Languages, Library, ListFilter, ListTree, LogOut, Moon, Network, Radar, Router, Rss, ScanSearch, Server, Settings, Sun, Waypoints, X } from 'lucide-react'
+import { Activity, Cable, ChartNoAxesCombined, CircleGauge, Cpu, DatabaseZap, Gauge, GitFork, Globe2, Languages, Library, ListFilter, ListTree, LogOut, Moon, Network, Radar, Router, Rss, ScanSearch, Server, Settings, Sun, Waypoints, X } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { ConsoleShell, Tooltip, type ConsoleNavSection } from '@acme/components'
 import { OPENWRT_HIDDEN_PATHS } from '../lib/platform'
@@ -19,7 +19,7 @@ import { useUIMode } from '../lib/uiMode'
 import { PrivateAccessStatusTag } from './PrivateAccessStatusTag'
 import { NetworkAutomationStatusTag } from './NetworkAutomationStatusTag'
 
-const analysisPaths = ['/runtime-status', '/network-test', '/network-diagnostics', '/leak-detection', '/node-test', '/route-table', '/connections', '/traffic', '/rules', '/logs']
+const analysisPaths = ['/runtime-status', '/network-topology', '/network-test', '/network-diagnostics', '/leak-detection', '/node-test', '/route-table', '/connections', '/traffic', '/rules', '/logs']
 const hiddenInSimpleMode = new Set(['/network-automation', '/dns', '/tunnels', '/proxy-settings'])
 
 export function Shell({ children }: { children: ReactNode }) {
@@ -64,8 +64,9 @@ export function Shell({ children }: { children: ReactNode }) {
       ...(network.data?.settings?.mode === 'gateway' ? [{ path: '/gateway', label: t('gateway'), icon: Router }] : []),
     ] },
     { key: 'analysis', label: t('navigationAnalysis'), icon: ChartNoAxesCombined, collapsible: true, active: analysisActive, items: [
-      { path: '/runtime-status', label: t('navigationCoreStatus'), icon: Cpu },
+      { path: '/network-topology', label: t('networkTopology'), icon: GitFork },
       { path: '/network-diagnostics', label: t('networkDiagnostics'), icon: ScanSearch },
+      { path: '/runtime-status', label: t('navigationCoreStatus'), icon: Cpu },
       { path: '/leak-detection', label: t('leakDetection'), icon: ScanSearch },
       { path: '/network-test', label: t('networkTest'), icon: Globe2 },
       { path: '/node-test', label: t('nodeTest'), icon: Gauge },
