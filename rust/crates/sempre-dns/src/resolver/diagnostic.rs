@@ -1,27 +1,115 @@
-use std::net::IpAddr;
+use std::{net::IpAddr, time::Instant};
 
 use serde::Serialize;
 
 use super::Resolver;
 use crate::{
     DnsError,
-    dns_wire::{answer_ip_addresses, build_query, record_number, response_code},
+    dns_wire::{
+        ParsedDnsAnswer, TYPE_HTTPS, answer_ip_addresses, build_query, parse_answers, rcode_name,
+        record_number, response_code,
+    },
 };
 
 /// A handle to the running resolver, not a reconstructed saved configuration.
 #[derive(Clone)]
 pub struct DnsDiagnosticHandle(pub(crate) Resolver);
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct FrontendRuleStep {
+    pub kind: &'static str,
+    pub expression: String,
+    pub matched: Option<bool>,
+    pub action: String,
+}
+
 #[derive(Serialize)]
 pub struct DnsDiagnosticResult {
     pub addresses: Vec<IpAddr>,
+    pub answers: Vec<ParsedDnsAnswer>,
     pub response_code: u8,
+    pub rcode_name: &'static str,
+    pub elapsed_ms: u64,
     pub upstream: String,
     pub detail: String,
     pub steps: Vec<String>,
 }
 
 impl DnsDiagnosticHandle {
+    /// Structured domain predicate evaluation without sending any network query.
+    pub fn preview_structured(&self, name: &str, record_type: &str) -> Vec<FrontendRuleStep> {
+        let state = self.0.snapshot();
+        let qtype = record_type.trim().to_ascii_uppercase();
+        let mut out = Vec::new();
+        if let Some(rewrite) = self.0.policy.rewrite(name, &qtype) {
+            out.push(FrontendRuleStep {
+                kind: "rewrite",
+                expression: format!("rewrite:{} ({qtype})", rewrite.id),
+                matched: Some(true),
+                action: format!("answer {} (TTL {}s)", rewrite.answer, rewrite.ttl),
+            });
+            return out;
+        }
+        out.push(FrontendRuleStep {
+            kind: "rewrite",
+            expression: format!("rewrite ({qtype})"),
+            matched: Some(false),
+            action: "continue".into(),
+        });
+        let https_blocked =
+            (state.config.reject_https || self.0.policy.reject_https()) && qtype == "HTTPS";
+        out.push(FrontendRuleStep {
+            kind: "reject_https",
+            expression: "query_type == HTTPS".into(),
+            matched: Some(https_blocked),
+            action: if https_blocked {
+                "NXDOMAIN".into()
+            } else {
+                "continue".into()
+            },
+        });
+        if https_blocked {
+            return out;
+        }
+        for rule in &state.rule_sets {
+            let matched = rule.matcher.matches(name);
+            out.push(FrontendRuleStep {
+                kind: "rule_set",
+                expression: format!("rule-set:{}", rule.id),
+                matched: Some(matched),
+                action: if matched {
+                    format!("upstream -> {}", rule.upstream)
+                } else {
+                    "continue".into()
+                },
+            });
+            if matched {
+                return out;
+            }
+        }
+        if state.config.strategy == "rules-first" {
+            out.push(FrontendRuleStep {
+                kind: "default",
+                expression: "strategy == rules-first".into(),
+                matched: Some(true),
+                action: format!("upstream -> {}", state.config.remote_upstream),
+            });
+        } else {
+            let locals = if state.config.local_upstreams.is_empty() {
+                state.config.remote_upstream.clone()
+            } else {
+                state.config.local_upstreams.join(", ")
+            };
+            out.push(FrontendRuleStep {
+                kind: "response_first",
+                expression: format!("probe local ({locals}) -> check domestic CIDR"),
+                matched: None,
+                action: format!("fallback -> {}", state.config.remote_upstream),
+            });
+        }
+        out
+    }
+
     /// Evaluates only domain predicates; never sends a DNS query.
     pub fn preview(&self, name: &str) -> Vec<String> {
         let state = self.0.snapshot();
@@ -63,8 +151,10 @@ impl DnsDiagnosticHandle {
         F: FnMut(String) + Send,
     {
         let (_, number) = record_number(record_type)?;
+        let _ = TYPE_HTTPS;
         let packet = build_query(name, number)?;
         let mut steps = Vec::new();
+        let started = Instant::now();
         let resolved = self
             .0
             .snapshot()
@@ -77,9 +167,14 @@ impl DnsDiagnosticHandle {
                 }),
             )
             .await?;
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let code = response_code(&resolved.packet)?;
         Ok(DnsDiagnosticResult {
             addresses: answer_ip_addresses(&resolved.packet)?,
-            response_code: response_code(&resolved.packet)?,
+            answers: parse_answers(&resolved.packet)?,
+            response_code: code,
+            rcode_name: rcode_name(code),
+            elapsed_ms,
             upstream: resolved.upstream,
             detail: resolved.detail,
             steps,

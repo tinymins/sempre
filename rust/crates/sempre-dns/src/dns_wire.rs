@@ -3,7 +3,17 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::DnsError;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ParsedDnsAnswer {
+    pub name: String,
+    pub record_type: String,
+    pub ttl: u32,
+    pub data: String,
+}
 
 const DNS_HEADER_SIZE: usize = 12;
 const TYPE_A: u16 = 1;
@@ -251,6 +261,54 @@ pub(crate) fn response_code(packet: &[u8]) -> Result<u8, DnsError> {
         .get(3)
         .map(|flags| flags & 0x0f)
         .ok_or_else(|| DnsError::invalid("DNS response is shorter than its header"))
+}
+
+pub fn rcode_name(code: u8) -> &'static str {
+    match code {
+        0 => "NOERROR",
+        1 => "FORMERR",
+        2 => "SERVFAIL",
+        3 => "NXDOMAIN",
+        4 => "NOTIMP",
+        5 => "REFUSED",
+        _ => "RCODE_OTHER",
+    }
+}
+
+pub(crate) fn parse_answers(packet: &[u8]) -> Result<Vec<ParsedDnsAnswer>, DnsError> {
+    answer_records(packet)?
+        .into_iter()
+        .map(|record| {
+            let data = match (record.kind, record.length) {
+                (TYPE_A, 4) => Ipv4Addr::new(
+                    packet[record.start],
+                    packet[record.start + 1],
+                    packet[record.start + 2],
+                    packet[record.start + 3],
+                )
+                .to_string(),
+                (TYPE_AAAA, 16) => {
+                    let bytes: [u8; 16] = packet[record.start..record.start + 16]
+                        .try_into()
+                        .expect("length checked");
+                    Ipv6Addr::from(bytes).to_string()
+                }
+                (TYPE_CNAME, _) => read_name(packet, record.start, 0)?
+                    .0
+                    .trim_end_matches('.')
+                    .to_owned(),
+                (TYPE_TXT, _) => format_txt(&packet[record.start..record.start + record.length]),
+                (TYPE_HTTPS, _) => format!("HTTPS/SVCB ({}B)", record.length),
+                _ => hex(&packet[record.start..record.start + record.length]),
+            };
+            Ok(ParsedDnsAnswer {
+                name: record.name.trim_end_matches('.').to_owned(),
+                record_type: type_name(record.kind).to_owned(),
+                ttl: record.ttl,
+                data,
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn format_answers(packet: &[u8]) -> Result<Vec<String>, DnsError> {

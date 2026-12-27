@@ -11,6 +11,7 @@ mod daemon;
 mod diagnostics_cli;
 mod direct_cli;
 mod dns_api;
+mod dns_trace_api;
 mod doctor_cli;
 mod elevate;
 mod fakeip_api;

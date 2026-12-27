@@ -33,6 +33,10 @@ export function OpenwrtAdGuardPanel({ snapshot, onSynced }: Props) {
   const [pwdUser, setPwdUser] = useState<string>(sys?.usernames[0] || 'admin')
   const [pwdValue, setPwdValue] = useState<string>('')
 
+  const [bindOpen, setBindOpen] = useState(false)
+  const [bindUser, setBindUser] = useState<string>(sys?.usernames[0] || 'admin')
+  const [bindPass, setBindPass] = useState<string>('')
+
   const [yamlOpen, setYamlOpen] = useState(false)
   const [yamlText, setYamlText] = useState<string>('')
   const [yamlLoading, setYamlLoading] = useState(false)
@@ -88,6 +92,24 @@ export function OpenwrtAdGuardPanel({ snapshot, onSynced }: Props) {
     onError: (err: Error) => toast.error(err.message),
   })
 
+  const bindAuthMutation = useMutation({
+    mutationFn: () =>
+      api<{ api_connected: boolean }>(session!, '/adguard/auth', {
+        method: 'POST',
+        body: JSON.stringify({ username: bindUser.trim() || 'admin', password: bindPass }),
+      }),
+    onSuccess: () => {
+      queryClient.setQueryData(['capture'], {
+        ...snapshot,
+        adguard_system: sys ? { ...sys, api_connected: true } : sys,
+      })
+      setBindOpen(false)
+      setBindPass('')
+      toast.success(zh ? '已绑定 AdGuard Home QueryLog API 凭据（可用于网络诊断实时关联）。' : 'Linked AdGuard Home QueryLog API credentials.')
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+
   const saveYamlMutation = useMutation({
     mutationFn: () =>
       api<CaptureSnapshot>(session!, '/adguard/yaml', {
@@ -137,6 +159,11 @@ export function OpenwrtAdGuardPanel({ snapshot, onSynced }: Props) {
               <>
                 <Badge tone={sys.running ? 'success' : 'warning'}>{sys.running ? (zh ? '运行中' : 'Running') : (zh ? '已停止' : 'Stopped')}</Badge>
                 <Badge tone={sys.uci_enabled ? 'success' : 'neutral'}>{sys.uci_enabled ? (zh ? '开机自启' : 'Autostart') : (zh ? '未自启' : 'Disabled')}</Badge>
+                {sys.initialized ? (
+                  <Badge tone={sys.api_connected ? 'success' : 'neutral'}>
+                    {sys.api_connected ? (zh ? 'QueryLog 已授权' : 'QueryLog Linked') : (zh ? 'QueryLog 未绑定' : 'QueryLog Unlinked')}
+                  </Badge>
+                ) : null}
               </>
             ) : null}
           </div>
@@ -171,6 +198,18 @@ export function OpenwrtAdGuardPanel({ snapshot, onSynced }: Props) {
               >
                 <KeyRound size={15} />
                 {zh ? '重置密码' : 'Reset Password'}
+              </Button>
+            ) : null}
+            {sys.initialized && sys.usernames.length > 0 && !sys.api_connected ? (
+              <Button
+                onClick={() => {
+                  setBindUser(sys.usernames[0] || 'admin')
+                  setBindPass('')
+                  setBindOpen(true)
+                }}
+              >
+                <KeyRound size={15} />
+                {zh ? '绑定日志凭据' : 'Link API'}
               </Button>
             ) : null}
             {sys.running ? (
@@ -333,6 +372,32 @@ export function OpenwrtAdGuardPanel({ snapshot, onSynced }: Props) {
           ) : (
             <CodeEditor value={yamlText} onChange={setYamlText} language="yaml" height={400} ariaLabel="AdGuard Home YAML" />
           )}
+        </div>
+      </Modal>
+      <Modal
+        open={bindOpen}
+        title={zh ? '绑定现有 AdGuard Home 登录密码' : 'Link AdGuard Home API Password'}
+        okText={zh ? '校验并绑定' : 'Verify & Link'}
+        cancelText={zh ? '取消' : 'Cancel'}
+        confirmLoading={bindAuthMutation.isPending}
+        onCancel={() => setBindOpen(false)}
+        onOk={() => {
+          if (!bindPass) return
+          bindAuthMutation.mutate()
+        }}
+      >
+        <div className="space-y-3 py-1">
+          <p className="text-xs text-[var(--muted)]">
+            {zh
+              ? '用于「网络诊断」读取本地 /control/querylog 展示过滤规则与缓存命中明细（若你通过上方的「重置密码」重设密码，系统会自动完成绑定）。'
+              : 'Allows Network Diagnostics to query local /control/querylog for filter and cache trace correlation.'}
+          </p>
+          <Field label={zh ? '管理员用户名' : 'Admin username'}>
+            <Input value={bindUser} onChange={(e) => setBindUser(e.target.value)} />
+          </Field>
+          <Field label={zh ? '当前密码' : 'Current password'}>
+            <Password value={bindPass} onChange={(e) => setBindPass(e.target.value)} />
+          </Field>
         </div>
       </Modal>
     </Card>

@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { streamRequest } from '../../lib/api'
 import type { Session } from '../../lib/types'
+import type { DnsTraceReport } from '../../lib/dnsTraceTypes'
 import type { NetworkTraceRun, NetworkTraceStep } from '../../lib/networkDiagnosticsTypes'
+
+export interface FullTraceOptions {
+  dnsEntry?: string
+  queryTypes?: string[]
+  customDns?: string
+}
 
 export function useNetworkTrace(session: Session | null, zh: boolean) {
   const [run, setRun] = useState<NetworkTraceRun | null>(null)
@@ -9,7 +16,7 @@ export function useNetworkTrace(session: Session | null, zh: boolean) {
   const generationRef = useRef(0)
   useEffect(() => () => controllerRef.current?.abort(), [])
 
-  const start = (target: string) => {
+  const start = (target: string, options?: FullTraceOptions) => {
     if (!session) return
     controllerRef.current?.abort()
     const controller = new AbortController()
@@ -21,14 +28,24 @@ export function useNetworkTrace(session: Session | null, zh: boolean) {
     const update = (change: (current: NetworkTraceRun) => NetworkTraceRun) => {
       if (!controller.signal.aborted) setRun((current) => current?.generation === generation ? change(current) : current)
     }
+    const body = {
+      target,
+      ...(options?.dnsEntry ? { dns_entry: options.dnsEntry } : {}),
+      ...(options?.queryTypes?.length ? { query_types: options.queryTypes } : {}),
+      ...(options?.customDns ? { custom_dns: options.customDns } : {}),
+    }
     void (async () => {
       try {
-        await streamRequest(session, '/network/diagnostics/trace', { target }, (event, data) => {
+        await streamRequest(session, '/network/diagnostics/trace', body, (event, data) => {
           if (controller.signal.aborted || terminal) return
           if (event === 'trace-started') {
             const started = data as { trace_id: string; target: string }
             traceId = started.trace_id
             update((current) => ({ ...current, traceId, target: started.target }))
+          } else if (event === 'dns-trace') {
+            const payload = data as { trace_id: string; report: DnsTraceReport }
+            if (!traceId || payload.trace_id !== traceId) return
+            update((current) => ({ ...current, dnsReport: payload.report }))
           } else if (event === 'trace-step') {
             const payload = data as { trace_id: string; step: NetworkTraceStep }
             if (!traceId || payload.trace_id !== traceId) throw new Error(zh ? '链路证据的会话关联不一致' : 'Trace evidence does not match this session')

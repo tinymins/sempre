@@ -2612,6 +2612,7 @@ dependencies = [
  "sempre-core",
  "sempre-core-control",
  "sempre-diagnostics",
+ "sempre-dns",
  "sempre-gateway",
  "sempre-http",
  "sempre-manager",

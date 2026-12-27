@@ -47,6 +47,9 @@ impl AppState {
             &manager.store().layout().home,
             VERSION,
         ));
+        crate::dns_trace_api::live_dnsmasq::cleanup_stale_dnsmasq_debug_log(
+            manager.store().layout(),
+        );
         Self {
             manager,
             web,
@@ -88,6 +91,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(crate::network_api::router())
         .merge(crate::network_diagnostics_api::router())
         .merge(crate::network_trace_api::router())
+        .merge(crate::dns_trace_api::router())
         .merge(crate::leak_detection_api::router())
         .merge(crate::node_test_api::router())
         .merge(crate::runtime_api::router())

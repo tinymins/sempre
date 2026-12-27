@@ -1,3 +1,4 @@
+mod debug_session;
 mod model;
 mod stream;
 
@@ -10,6 +11,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use url::Url;
 
+pub use debug_session::DebugLogSession;
 pub use model::{
     Connection, ConnectionMetadata, ConnectionSnapshot, Overview, Proxy, ProxyProvider, Rule,
 };

@@ -1,5 +1,6 @@
 //! `OpenWrt` gateway capture API: settings, live status, LAN devices, and ADG/`dnsmasq` checks.
 mod adguard;
+pub(crate) mod adguard_auth;
 mod adguard_runtime;
 mod adguard_yaml;
 mod topology;
@@ -116,7 +117,7 @@ async fn build_snapshot(state: &AppState) -> Result<Value, sempre_manager::Manag
     }))
 }
 
-fn read_adguard_config() -> Option<(String, String)> {
+pub(crate) fn read_adguard_config() -> Option<(String, String)> {
     let uci_path = fs::read_to_string(ADGUARD_UCI)
         .ok()
         .and_then(|text| parse_adguard_uci_config_path(&text));
@@ -130,12 +131,23 @@ fn read_adguard_config() -> Option<(String, String)> {
         })
 }
 
+pub(crate) fn get_adguard_auth_meta(yaml: Option<&str>) -> (u16, bool) {
+    let (users, web_port) = yaml.map_or_else(
+        || (Vec::new(), None),
+        adguard_yaml::extract_usernames_and_web_port,
+    );
+    (
+        web_port.unwrap_or(adguard_yaml::DEFAULT_WEB_PORT),
+        !users.is_empty(),
+    )
+}
+
 fn parse_adguard_uci_config_path(uci: &str) -> Option<String> {
     let parsed = adguard_yaml::parse_uci(uci);
     (!parsed.config_file.is_empty()).then_some(parsed.config_file)
 }
 
-pub(super) fn resolve_core_dns_port(state: &AppState, status: &Value) -> u16 {
+pub(crate) fn resolve_core_dns_port(state: &AppState, status: &Value) -> u16 {
     if let Some(port) = status["core_dns_port"]
         .as_u64()
         .and_then(|port| u16::try_from(port).ok())

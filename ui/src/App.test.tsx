@@ -117,9 +117,10 @@ describe('App', () => {
     expect(screen.getByRole('link', { name: 'Custom Nodes' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Gateway Capture' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Analysis & diagnostics' }))
-    for (const name of ['Leak Detection', 'Network Test', 'Network Diagnostics']) {
+    for (const name of ['Leak Detection', 'Network Test']) {
       expect(screen.queryByRole('link', { name })).not.toBeInTheDocument()
     }
+    expect(within(screen.getByRole('navigation')).getByRole('link', { name: 'Network Diagnostics' })).toBeInTheDocument()
     expect(within(screen.getByRole('navigation')).getByRole('link', { name: 'Core Status' })).toBeInTheDocument()
 
     fireEvent.click(within(screen.getByRole('navigation')).getByRole('link', { name: 'Management' }))

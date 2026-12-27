@@ -1,3 +1,5 @@
+import type { DnsTraceReport } from './dnsTraceTypes'
+
 export type NetworkDiagnosticStatus = 'passed' | 'failed' | 'warning' | 'skipped'
 export type NetworkDiagnosticLayerID = 'runtime' | 'dns' | 'route' | 'tcp' | 'tls' | 'http'
 
@@ -53,6 +55,7 @@ export interface NetworkTraceRun {
   generation: number
   target: string
   traceId?: string
+  dnsReport?: DnsTraceReport
   steps: NetworkTraceStep[]
   running: boolean
   status?: 'passed' | 'failed' | 'warning'

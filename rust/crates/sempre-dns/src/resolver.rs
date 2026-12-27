@@ -1,5 +1,5 @@
 mod diagnostic;
-pub use diagnostic::{DnsDiagnosticHandle, DnsDiagnosticResult};
+pub use diagnostic::{DnsDiagnosticHandle, DnsDiagnosticResult, FrontendRuleStep};
 
 use std::{
     net::Ipv4Addr,

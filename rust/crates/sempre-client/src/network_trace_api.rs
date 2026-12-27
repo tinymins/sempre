@@ -22,9 +22,13 @@ use tokio::sync::mpsc;
 
 use crate::api::AppState;
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct Input {
     target: String,
+    dns_entry: Option<String>,
+    query_types: Vec<String>,
+    custom_dns: Option<String>,
 }
 
 pub(crate) fn router() -> Router<Arc<AppState>> {
@@ -167,7 +171,7 @@ async fn trace(State(state): State<Arc<AppState>>, Json(input): Json<Input>) -> 
             "trace-started",
             json!({"trace_id":session.id,"target":input.target}),
         );
-        let work = run(&state, &session, target);
+        let work = run(&state, &session, target, &input);
         tokio::select! {
             () = session.sender.closed() => {},
             result = tokio::time::timeout(Duration::from_secs(35), work) => {
@@ -195,6 +199,7 @@ async fn run(
     state: &AppState,
     session: &Session,
     (url, host, port): (url::Url, String, u16),
+    input: &Input,
 ) -> &'static str {
     let host = host.trim_matches(['[', ']']);
     session.step(
@@ -205,56 +210,10 @@ async fn run(
         "开始本次请求的地址解析",
         vec![],
     );
-    let mut frontend_resolution = false;
-    let addresses = if let Ok(address) = host.parse::<IpAddr>() {
-        session.step(
-            "dns",
-            "dns",
-            "passed",
-            "socket",
-            "目标为 IP 地址，无需 DNS",
-            vec![address.to_string()],
-        );
-        vec![address]
-    } else if let Some(addresses) = frontend_addresses(state, session, host).await {
-        frontend_resolution = true;
-        addresses
-    } else {
-        session.step(
-            "frontend",
-            "frontend",
-            "unknown",
-            "session",
-            "无运行中的前置解析器；本次使用系统解析",
-            vec![],
-        );
-        match tokio::time::timeout(
-            Duration::from_secs(5),
-            tokio::net::lookup_host((host, port)),
-        )
-        .await
-        {
-            Ok(Ok(result)) => {
-                let addresses = result.map(|address| address.ip()).collect::<Vec<_>>();
-                session.step(
-                    "dns",
-                    "dns",
-                    "passed",
-                    "socket",
-                    "系统解析实际返回；未观测解析器内部路径",
-                    addresses.iter().map(ToString::to_string).collect(),
-                );
-                addresses
-            }
-            result => {
-                let detail = match result {
-                    Ok(Err(error)) => error.to_string(),
-                    _ => "System DNS lookup timed out".into(),
-                };
-                session.step("dns", "dns", "failed", "socket", &detail, vec![]);
-                return "failed";
-            }
-        }
+    let Some((addresses, observe_host_for_fakeip)) =
+        resolve_target_ips(state, session, host, port, input).await
+    else {
+        return "failed";
     };
     let Some(address) = addresses.first() else {
         return "failed";
@@ -272,9 +231,103 @@ async fn run(
         session,
         &url,
         SocketAddr::new(*address, port),
-        frontend_resolution.then_some(host),
+        observe_host_for_fakeip.then_some(host),
     )
     .await
+}
+
+async fn resolve_target_ips(
+    state: &AppState,
+    session: &Session,
+    host: &str,
+    port: u16,
+    input: &Input,
+) -> Option<(Vec<IpAddr>, bool)> {
+    let use_structured_dns = state.manager.store().layout().openwrt
+        || input.dns_entry.as_deref().is_some_and(|s| !s.is_empty())
+        || !input.query_types.is_empty();
+    if let Ok(address) = host.parse::<IpAddr>() {
+        session.step(
+            "dns",
+            "dns",
+            "passed",
+            "socket",
+            "目标为 IP 地址，无需 DNS",
+            vec![address.to_string()],
+        );
+        return Some((vec![address], false));
+    }
+    if use_structured_dns {
+        let (dns_report, ips) = crate::dns_trace_api::run_for_full_trace(
+            state,
+            host,
+            input.dns_entry.as_deref(),
+            &input.query_types,
+            input.custom_dns.as_deref(),
+        )
+        .await;
+        session.send(
+            "dns-trace",
+            json!({ "trace_id": session.id, "report": dns_report }),
+        );
+        let source = if state.manager.store().layout().openwrt {
+            "core"
+        } else {
+            "frontend"
+        };
+        let detail = if ips.is_empty() {
+            "DNS 链路未返回可连接的目标 IP"
+        } else {
+            "已由上方 DNS 链路取得目标连接地址"
+        };
+        session.step(
+            "dns",
+            "dns",
+            if ips.is_empty() { "failed" } else { "passed" },
+            source,
+            detail,
+            ips.iter().map(ToString::to_string).collect(),
+        );
+        return Some((ips, true));
+    }
+    if let Some(addresses) = frontend_addresses(state, session, host).await {
+        return Some((addresses, true));
+    }
+    session.step(
+        "frontend",
+        "frontend",
+        "unknown",
+        "session",
+        "无运行中的前置解析器；本次使用系统解析",
+        vec![],
+    );
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    {
+        Ok(Ok(result)) => {
+            let addresses = result.map(|address| address.ip()).collect::<Vec<_>>();
+            session.step(
+                "dns",
+                "dns",
+                "passed",
+                "socket",
+                "系统解析实际返回；未观测解析器内部路径",
+                addresses.iter().map(ToString::to_string).collect(),
+            );
+            Some((addresses, false))
+        }
+        result => {
+            let detail = match result {
+                Ok(Err(error)) => error.to_string(),
+                _ => "System DNS lookup timed out".into(),
+            };
+            session.step("dns", "dns", "failed", "socket", &detail, vec![]);
+            None
+        }
+    }
 }
 
 async fn frontend_addresses(

@@ -11,7 +11,6 @@ export const OPENWRT_HIDDEN_PATHS: ReadonlySet<string> = new Set([
   '/gateway',
   '/leak-detection',
   '/network-test',
-  '/network-diagnostics',
 ])
 
 /** `undefined` while the server has not answered yet. */

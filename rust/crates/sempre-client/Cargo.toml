@@ -35,6 +35,7 @@ sempre-control-plane = { path = "../sempre-control-plane" }
 sempre-core = { path = "../sempre-core" }
 sempre-converter = { path = "../sempre-converter" }
 sempre-core-control = { path = "../sempre-core-control" }
+sempre-dns = { path = "../sempre-dns" }
 sempre-gateway = { path = "../sempre-gateway" }
 sempre-manager = { path = "../sempre-manager" }
 sempre-network = { path = "../sempre-network" }

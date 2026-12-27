@@ -15,6 +15,7 @@ use tokio::time::sleep;
 
 use super::{
     DHCP_CONFIG,
+    adguard_auth::{load_credentials, save_credentials},
     adguard_runtime::{
         INIT_SCRIPT, apply_yaml_transaction, cached_binary_version, find_binary,
         is_adguard_running, is_autostart_enabled, read_uci, rollback_snapshot, run_init,
@@ -35,6 +36,7 @@ pub(super) fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/adguard/service", post(control_service))
         .route("/api/v1/adguard/password", post(reset_password))
         .route("/api/v1/adguard/yaml", get(get_yaml).put(put_yaml))
+        .merge(super::adguard_auth::router())
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -51,6 +53,7 @@ pub(super) struct AdGuardSystemStatus {
     pub web_port: Option<u16>,
     pub dns_port: Option<u16>,
     pub usernames: Vec<String>,
+    pub api_connected: bool,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +117,7 @@ pub(super) async fn system_status(state: &AppState) -> AdGuardSystemStatus {
     let initialized = yaml_text.is_some() && (!usernames.is_empty() || dns_port.is_some());
     let running = is_adguard_running(state, dns_port, web_port).await;
     let autostart = is_autostart_enabled(&uci).await;
+    let api_connected = initialized && (usernames.is_empty() || load_credentials(state).is_some());
     AdGuardSystemStatus {
         installed: binary.is_some() && init_script,
         binary_path: binary,
@@ -126,6 +130,7 @@ pub(super) async fn system_status(state: &AppState) -> AdGuardSystemStatus {
         web_port: web_port.or(Some(DEFAULT_WEB_PORT)),
         dns_port,
         usernames,
+        api_connected,
     }
 }
 
@@ -189,6 +194,9 @@ async fn setup_adguard(
         Ok(snap) => snap,
         Err((code, msg)) => return transaction_error(code, msg),
     };
+    if !already_has_users && !username.is_empty() && !input.admin_password.trim().is_empty() {
+        save_credentials(&state, username, input.admin_password.trim());
+    }
 
     match state.manager.capture_settings() {
         Ok(mut capture_settings) => {
@@ -303,6 +311,7 @@ async fn reset_password(
     if let Err((code, msg)) = apply_yaml_transaction(&uci, &updated, false, None).await {
         return transaction_error(code, msg);
     }
+    save_credentials(&state, input.username.trim(), input.password.trim());
     sleep(Duration::from_millis(400)).await;
     Json(system_status(&state).await).into_response()
 }

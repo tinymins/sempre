@@ -1,8 +1,14 @@
-use std::net::IpAddr;
+use std::{net::IpAddr, time::Instant};
+
+use serde::Serialize;
 
 use crate::{
     DnsError,
-    dns_wire::{answer_ip_addresses, build_query, record_number, response_code},
+    dns_wire::{
+        ParsedDnsAnswer, answer_ip_addresses, build_query, parse_answers, rcode_name,
+        record_number, response_code,
+    },
+    upstream_endpoint::{Endpoint, Protocol},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -11,18 +17,55 @@ pub struct DnsProbeResult {
     pub addresses: Vec<IpAddr>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct DnsWireExchange {
+    pub upstream: String,
+    pub protocol: &'static str,
+    pub response_code: u8,
+    pub rcode_name: &'static str,
+    pub elapsed_ms: u64,
+    pub answers: Vec<ParsedDnsAnswer>,
+    pub addresses: Vec<IpAddr>,
+}
+
 pub async fn probe_dns(
     upstream: &str,
     name: &str,
     record_type: &str,
 ) -> Result<DnsProbeResult, DnsError> {
-    let (_, record_type) = record_number(record_type)?;
-    let request = build_query(name, record_type)?;
+    let detailed = probe_dns_detailed(upstream, name, record_type).await?;
+    Ok(DnsProbeResult {
+        response_code: detailed.response_code,
+        addresses: detailed.addresses,
+    })
+}
+
+pub async fn probe_dns_detailed(
+    upstream: &str,
+    name: &str,
+    record_type: &str,
+) -> Result<DnsWireExchange, DnsError> {
+    let (_, qtype) = record_number(record_type)?;
+    let endpoint = Endpoint::parse(upstream)?;
+    let protocol = match endpoint.protocol {
+        Protocol::Udp => "udp",
+        Protocol::Tcp => "tcp",
+        Protocol::Tls => "dot",
+    };
+    let request = build_query(name, qtype)?;
+    let started = Instant::now();
     let response = crate::upstream::UpstreamClient::default()
         .exchange(upstream, &request, None)
         .await?;
-    Ok(DnsProbeResult {
-        response_code: response_code(&response)?,
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let code = response_code(&response)?;
+    Ok(DnsWireExchange {
+        upstream: upstream.to_owned(),
+        protocol,
+        response_code: code,
+        rcode_name: rcode_name(code),
+        elapsed_ms,
+        answers: parse_answers(&response)?,
         addresses: answer_ip_addresses(&response)?,
     })
 }
@@ -142,5 +185,21 @@ mod tests {
         first_task.await.expect("first responder");
         second_task.await.expect("second responder");
         service.stop().await;
+    }
+
+    #[tokio::test]
+    async fn detailed_probe_extracts_rcode_ttl_and_answers() {
+        let (endpoint, responder) = answering_upstream([198, 18, 0, 42]).await;
+        let exchange = probe_dns_detailed(&endpoint, "www.google.com", "A")
+            .await
+            .expect("detailed probe");
+        assert_eq!(exchange.protocol, "udp");
+        assert_eq!(exchange.response_code, 0);
+        assert_eq!(exchange.rcode_name, "NOERROR");
+        assert_eq!(exchange.answers.len(), 1);
+        assert_eq!(exchange.answers[0].record_type, "A");
+        assert_eq!(exchange.answers[0].ttl, 60);
+        assert_eq!(exchange.answers[0].data, "198.18.0.42");
+        responder.await.expect("responder");
     }
 }

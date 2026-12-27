@@ -17,6 +17,7 @@ pub use upstream_endpoint::{default_upstreams, validate_upstream};
 
 pub use dns::{DnsDebugResult, debug_query, managed_probe_names};
 pub use dns_policy::{DnsQueryEvent, DnsRewrite, DnsRuntimePolicy};
+pub use dns_wire::{ParsedDnsAnswer, rcode_name};
 pub use domain_matcher::{
     DOMESTIC_DOMAIN_COUNT, DOMESTIC_DOMAIN_SHA256, DOMESTIC_DOMAIN_SOURCE, bundled_domestic_domains,
 };
@@ -24,6 +25,6 @@ pub use domestic_policy::{DomesticDomainMode, DomesticDomainPolicy};
 pub use error::DnsError;
 pub use frontend_service::DnsService;
 pub use model::{DEFAULT_FRONTEND_PORT, DnsConfig, DnsRuleSet};
-pub use probe::{DnsProbeResult, probe_dns};
+pub use probe::{DnsProbeResult, DnsWireExchange, probe_dns, probe_dns_detailed};
 
-pub use resolver::{DnsDiagnosticHandle, DnsDiagnosticResult};
+pub use resolver::{DnsDiagnosticHandle, DnsDiagnosticResult, FrontendRuleStep};
