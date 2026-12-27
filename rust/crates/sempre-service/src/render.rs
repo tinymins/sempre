@@ -72,6 +72,43 @@ service_triggers() {{\n\
 }
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
+pub(crate) fn openwrt_keep(
+    executable: &Path,
+    working_directory: &Path,
+    rom_packaged: bool,
+) -> Result<String, ServiceError> {
+    let executable = path(executable)?;
+    let home = path(working_directory)?.trim_end_matches('/');
+    let mut lines = vec![
+        format!("{home}/state.json"),
+        format!("{home}/web.json"),
+        format!("{home}/capture.json"),
+        format!("{home}/cn_ip.txt"),
+        format!("{home}/dns.json"),
+        format!("{home}/network.json"),
+        format!("{home}/fetch-proxies.json"),
+        format!("{home}/service-update.json"),
+        format!("{home}/firewall.include"),
+        format!("{home}/subscriptions"),
+        format!("{home}/configs"),
+        format!("{home}/core-data"),
+    ];
+    if !rom_packaged {
+        lines.extend([
+            executable.to_owned(),
+            format!("{home}/sing-box"),
+            format!("{home}/cores"),
+            format!("{home}/ui"),
+            "/etc/init.d/sempre".into(),
+            "/etc/rc.d/S99sempre".into(),
+            "/etc/rc.d/K10sempre".into(),
+        ]);
+    }
+    lines.push(String::new());
+    Ok(lines.join("\n"))
+}
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }

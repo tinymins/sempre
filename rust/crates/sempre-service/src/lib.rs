@@ -240,6 +240,25 @@ mod tests {
         assert!(script.contains(r"'/opt/it'\''s/sempre'"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn openwrt_keep_list_preserves_state_without_shadowing_rom_programs() {
+        let exe = std::path::Path::new("/etc/sempre/sempre");
+        let home = std::path::Path::new("/etc/sempre");
+        let rom = render::openwrt_keep(exe, home, true).expect("rom keep list");
+        assert!(rom.contains("/etc/sempre/state.json\n"));
+        assert!(rom.contains("/etc/sempre/capture.json\n"));
+        assert!(rom.contains("/etc/sempre/core-data\n"));
+        assert!(!rom.contains("/etc/sempre/sempre\n"));
+        assert!(!rom.contains("/etc/init.d/sempre\n"));
+
+        let external = render::openwrt_keep(exe, home, false).expect("external keep list");
+        assert!(external.contains("/etc/sempre/sempre\n"));
+        assert!(external.contains("/etc/sempre/ui\n"));
+        assert!(external.contains("/etc/init.d/sempre\n"));
+        assert!(external.contains("/etc/rc.d/S99sempre\n"));
+    }
+
     #[test]
     fn action_parser_rejects_expansive_service_operations() {
         assert_eq!(Action::parse("restart").expect("restart"), Action::Restart);

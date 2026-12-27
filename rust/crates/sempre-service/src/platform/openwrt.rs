@@ -4,6 +4,7 @@ use std::{fs, path::Path};
 use crate::{ServiceError, State, checked, command, render, require_administrator};
 
 const INIT_SCRIPT: &str = "/etc/init.d/sempre";
+const KEEP_LIST: &str = "/lib/upgrade/keep.d/sempre";
 
 pub async fn status() -> Result<State, ServiceError> {
     if !Path::new(INIT_SCRIPT).exists() {
@@ -27,11 +28,43 @@ pub async fn install(executable: &Path, working_directory: &Path) -> Result<(), 
             source,
         },
     )?;
+    let rom_packaged = executable
+        .strip_prefix("/")
+        .ok()
+        .is_some_and(|relative| Path::new("/rom").join(relative).exists());
+    let keep = render::openwrt_keep(executable, working_directory, rom_packaged)?;
+    if let Some(parent) = Path::new(KEEP_LIST).parent()
+        && Path::new("/lib/upgrade").is_dir()
+    {
+        fs::create_dir_all(parent).map_err(|source| ServiceError::Io {
+            operation: "create sysupgrade keep directory",
+            path: parent.display().to_string(),
+            source,
+        })?;
+        sempre_state::write_atomic(Path::new(KEEP_LIST), keep.as_bytes(), 0o644).map_err(
+            |source| ServiceError::Io {
+                operation: "write sysupgrade keep registration",
+                path: KEEP_LIST.into(),
+                source,
+            },
+        )?;
+    }
     checked(INIT_SCRIPT, &["enable"]).await
 }
 
 pub async fn uninstall() -> Result<(), ServiceError> {
     require_administrator()?;
+    match fs::remove_file(KEEP_LIST) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(ServiceError::Io {
+                operation: "remove sysupgrade keep registration",
+                path: KEEP_LIST.into(),
+                source,
+            });
+        }
+    }
     if !Path::new(INIT_SCRIPT).exists() {
         return Ok(());
     }
