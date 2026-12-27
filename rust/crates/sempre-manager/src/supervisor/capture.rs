@@ -59,7 +59,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
         .await
     }
 
-    pub(super) async fn withdraw_capture(&self) -> Result<(), ManagerError> {
+    pub(crate) async fn withdraw_capture(&self) -> Result<(), ManagerError> {
         if let Some(capture) = self.transparent.capture() {
             capture.withdraw().await?;
         }
@@ -101,7 +101,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
         }
     }
 
-    async fn fetch_cn_list(&self, url: &str) -> Result<String, ManagerError> {
+    pub(crate) async fn fetch_cn_list(&self, url: &str) -> Result<String, ManagerError> {
         let data = self
             .fetch_through_rules(
                 url,
@@ -112,6 +112,29 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
             .await?;
         String::from_utf8(data)
             .map_err(|_| TransparentError::Invalid("GeoIP list is not UTF-8".into()).into())
+    }
+
+    /// Reconciles `chain dns` when an optional front DNS (e.g. `AdGuard` Home) stops or recovers.
+    pub(super) async fn maintain_capture_dns(&self, plan: &RuntimePlan) {
+        let Some(capture) = self.transparent.capture() else {
+            return std::future::pending().await;
+        };
+        loop {
+            sleep(Duration::from_secs(5)).await;
+            let Ok(Some(intent)) = self.capture_intent(&plan.runtime_config) else {
+                continue;
+            };
+            if !capture.front_dns_needs_sync(&intent) {
+                continue;
+            }
+            let _gate = self.runtime_rules_gate.lock().await;
+            match capture.apply(&intent).await {
+                Ok(()) => self.log_supervisor("front DNS listener changed; gateway capture synced"),
+                Err(error) => {
+                    self.log_supervisor(&format!("front DNS fallback sync failed: {error}"));
+                }
+            }
+        }
     }
 
     async fn refresh_cn_list(&self, intent: &CaptureIntent) -> Result<(), ManagerError> {

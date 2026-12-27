@@ -43,6 +43,9 @@ export function Shell({ children }: { children: ReactNode }) {
     enabled: Boolean(session),
   })
 
+  const simple = uiMode === 'simple'
+  const openwrt = system.data?.capabilities?.openwrt === true
+
   const defaultNavigation: ConsoleNavSection[] = [
     { key: 'overview', items: [{ path: '/', label: t('overview'), icon: CircleGauge }] },
     { key: 'configuration', label: t('navigationConfiguration'), items: [
@@ -53,7 +56,7 @@ export function Shell({ children }: { children: ReactNode }) {
     ] },
     { key: 'strategy', label: t('navigationStrategy'), items: [
       { path: '/proxies', label: t('proxies'), icon: Network },
-      { path: '/routing-rules', label: t('routingRules'), icon: ListFilter },
+      { path: '/routing-rules', label: openwrt ? (locale === 'zh-CN' ? '透明接管' : 'Gateway Capture') : t('routingRules'), icon: openwrt ? Router : ListFilter },
     ] },
     { key: 'network', label: t('navigationNetwork'), items: [
       { path: '/dns', label: t('dns'), icon: DatabaseZap },
@@ -75,8 +78,6 @@ export function Shell({ children }: { children: ReactNode }) {
     { key: 'system', label: t('navigationSystem'), items: [{ path: '/management', label: t('management'), icon: Settings }] },
   ]
 
-  const simple = uiMode === 'simple'
-  const openwrt = system.data?.capabilities?.openwrt === true
   const sections: ConsoleNavSection[] = defaultNavigation
     .map((section) => ({ ...section, items: section.items.filter((item) => !(simple && hiddenInSimpleMode.has(item.path)) && !(openwrt && OPENWRT_HIDDEN_PATHS.has(item.path))) }))
     .filter((section) => section.items.length > 0)

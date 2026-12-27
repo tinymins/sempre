@@ -91,6 +91,11 @@ fn fixture(fail_offload_check: bool) -> Fixture {
         "  sl  local_address rem_address st\n 0: 00000000000000000000000000000000:1ED5 00000000000000000000000000000000:0000 0A\n",
     )
     .unwrap();
+    std::fs::write(
+        proc_net.join("udp"),
+        "  sl  local_address rem_address st\n 0: 00000000:15B1 00000000:0000 07\n",
+    )
+    .unwrap();
     let runner = Arc::new(FakeRunner {
         fail_offload_check,
         ..FakeRunner::default()
@@ -111,6 +116,7 @@ fn intent() -> CaptureIntent {
         },
         tproxy_port: 7893,
         dns_port: 5553,
+        core_dns_port: 1053,
     }
 }
 
@@ -318,4 +324,28 @@ async fn unregister_removes_rules_and_the_firewall_include() {
         Some("uci commit firewall")
     );
     assert_eq!(fixture.controller.status()["active"], false);
+}
+
+#[tokio::test]
+async fn front_dns_falls_back_to_core_dns_until_listener_arrives() {
+    let fixture = fixture(false);
+    let udp = fixture.root.path().join("net/udp");
+    let listening = std::fs::read_to_string(&udp).unwrap();
+    std::fs::write(&udp, "  sl  local_address rem_address st\n").unwrap();
+
+    let candidate = intent();
+    fixture.controller.apply(&candidate).await.unwrap();
+    let status = fixture.controller.status();
+    assert_eq!(status["dns_port"], 1053);
+    assert_eq!(status["configured_dns_port"], 5553);
+    assert_eq!(status["dns_fallback"], true);
+    assert_eq!(status["dns_fallback_reason"], "front-dns-unavailable");
+    assert!(!fixture.controller.front_dns_needs_sync(&candidate));
+
+    std::fs::write(&udp, listening).unwrap();
+    assert!(fixture.controller.front_dns_needs_sync(&candidate));
+    fixture.controller.apply(&candidate).await.unwrap();
+    let restored = fixture.controller.status();
+    assert_eq!(restored["dns_port"], 5553);
+    assert_eq!(restored["dns_fallback"], false);
 }

@@ -2,6 +2,7 @@ mod api;
 mod args;
 mod bootstrap;
 mod bundle_api;
+mod capture_api;
 mod capture_cli;
 mod core_management_api;
 mod custom_node_api;

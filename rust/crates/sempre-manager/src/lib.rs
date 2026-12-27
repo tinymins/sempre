@@ -32,6 +32,7 @@ mod inventory;
 mod lifecycle;
 mod network_automation;
 mod network_settings;
+mod openwrt_capture;
 mod openwrt_limits;
 mod pending_changes;
 mod private_access_status;
@@ -86,6 +87,7 @@ pub use network_automation::NetworkAutomationStatus;
 pub use network_settings::{
     CnRoutingMode, IntranetRoutingMode, KnownNetwork, NetworkMode, NetworkSettings,
 };
+pub use openwrt_capture::{DnsmasqUciConfig, parse_dnsmasq_uci};
 pub use pending_changes::RuntimePendingChange;
 pub use private_access_status::{PrivateAccessConnectorStatus, PrivateAccessStatus};
 pub use process::{ProcessRunner, ValidationRunner, VersionRunner};

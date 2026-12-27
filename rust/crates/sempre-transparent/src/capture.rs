@@ -82,6 +82,7 @@ pub struct CaptureIntent {
     pub settings: CaptureSettings,
     pub tproxy_port: u16,
     pub dns_port: u16,
+    pub core_dns_port: u16,
 }
 
 impl CaptureIntent {
@@ -90,12 +91,24 @@ impl CaptureIntent {
         settings: CaptureSettings,
         config: &Value,
     ) -> Result<Self, TransparentError> {
-        let dns_port = settings
-            .front_dns_port
-            .map_or_else(|| inbound_port(config, "dns-in"), Ok)?;
+        let core_dns = inbound_port(config, "dns-in");
+        let dns_port = match settings.front_dns_port {
+            Some(0) => {
+                return Err(TransparentError::Invalid(
+                    "front_dns_port must be between 1 and 65535".into(),
+                ));
+            }
+            Some(port) => port,
+            None => core_dns
+                .as_ref()
+                .copied()
+                .map_err(|error| TransparentError::Invalid(error.to_string()))?,
+        };
+        let core_dns_port = core_dns.unwrap_or(dns_port);
         Ok(Self {
             tproxy_port: inbound_port(config, "tproxy-in")?,
             dns_port,
+            core_dns_port,
             settings,
         })
     }

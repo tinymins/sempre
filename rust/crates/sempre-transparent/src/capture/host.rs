@@ -60,7 +60,9 @@ impl CaptureController {
             return Ok(());
         }
         self.wait_for_listener(intent.tproxy_port).await?;
+        let (effective_dns_port, dns_fallback, dns_fallback_reason) = self.resolve_dns_port(intent);
         let (mut rules, reason) = self.build(intent).await?;
+        rules.dns_port = effective_dns_port;
         let mut reason = reason.to_owned();
         let mut text = script(&rules);
         if rules.offload.is_some() && self.check(&text).await.is_err() {
@@ -76,6 +78,10 @@ impl CaptureController {
             "active": true,
             "tproxy_port": rules.tproxy_port,
             "dns_port": rules.dns_port,
+            "configured_dns_port": intent.dns_port,
+            "core_dns_port": intent.core_dns_port,
+            "dns_fallback": dns_fallback,
+            "dns_fallback_reason": dns_fallback_reason,
             "lan_interfaces": rules.lan_interfaces,
             "cn_prefixes": rules.cn_prefixes.len(),
             "bypass_macs": rules.bypass_macs.len(),
@@ -255,6 +261,34 @@ impl CaptureController {
         })
     }
 
+    pub fn dns_listening(&self, port: u16) -> bool {
+        self.listening(port)
+            || ["udp", "udp6"].iter().any(|name| {
+                fs::read_to_string(self.proc_net.join(name))
+                    .is_ok_and(|table| table_has_socket(&table, port, "07"))
+            })
+    }
+
+    pub fn front_dns_needs_sync(&self, intent: &CaptureIntent) -> bool {
+        if !self.enabled || intent.dns_port == intent.core_dns_port {
+            return false;
+        }
+        let status = self.status();
+        if status["active"].as_bool() != Some(true) {
+            return false;
+        }
+        let (wanted, _, _) = self.resolve_dns_port(intent);
+        status["dns_port"].as_u64() != Some(u64::from(wanted))
+    }
+
+    fn resolve_dns_port(&self, intent: &CaptureIntent) -> (u16, bool, &'static str) {
+        if intent.dns_port != intent.core_dns_port && !self.dns_listening(intent.dns_port) {
+            (intent.core_dns_port, true, "front-dns-unavailable")
+        } else {
+            (intent.dns_port, false, "")
+        }
+    }
+
     async fn check(&self, text: &str) -> Result<(), TransparentError> {
         command::require_success(
             "nft",
@@ -369,12 +403,17 @@ fn write(path: &Path, data: &[u8], mode: u32) -> Result<(), TransparentError> {
 
 /// `/proc/net/tcp` state `0A` is LISTEN; the local port is the hex after the colon.
 pub(super) fn table_has_listener(table: &str, port: u16) -> bool {
+    table_has_socket(table, port, "0A")
+}
+
+/// `/proc/net/udp` state `07` is a bound unconnected UDP socket.
+pub(super) fn table_has_socket(table: &str, port: u16, expected_state: &str) -> bool {
     let wanted = format!("{port:04X}");
     table.lines().skip(1).any(|line| {
         let mut fields = line.split_whitespace();
         let local = fields.nth(1);
         let state = fields.nth(1);
-        state == Some("0A")
+        state == Some(expected_state)
             && local
                 .and_then(|local| local.rsplit(':').next())
                 .is_some_and(|value| value.eq_ignore_ascii_case(&wanted))

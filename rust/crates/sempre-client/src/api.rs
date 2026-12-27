@@ -98,6 +98,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(crate::tunnel_api::router())
         .merge(crate::gateway_api::router())
         .merge(crate::fetch_proxy_api::router())
+        .merge(crate::capture_api::router())
         .merge(crate::bundle_api::router())
         .merge(crate::web_ui_api::router())
         .merge(ui_settings::router())

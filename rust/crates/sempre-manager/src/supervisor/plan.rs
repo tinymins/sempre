@@ -60,8 +60,12 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
         } else {
             adapter.prepare_runtime(&config, &control_directory)?
         };
-        if deployment.core == "sing-box" && !self.store.layout().openwrt {
-            self.adapt_fakeip_runtime(&runtime.config);
+        if deployment.core == "sing-box" {
+            if self.store.layout().openwrt {
+                self.adapt_openwrt_local_dns(&runtime.config);
+            } else {
+                self.adapt_fakeip_runtime(&runtime.config);
+            }
         }
         let dns_rule_files = if deployment.core == "sing-box" {
             crate::dns_rule_files::prepare(&runtime.config, &config, &self.dns_settings.read())?

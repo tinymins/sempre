@@ -115,12 +115,17 @@ describe('App', () => {
     }
     expect(screen.getByRole('link', { name: 'Proxy Settings' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Custom Nodes' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Gateway Capture' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Analysis & diagnostics' }))
-    expect(screen.queryByRole('link', { name: 'Leak Detection' })).not.toBeInTheDocument()
+    for (const name of ['Leak Detection', 'Network Test', 'Network Diagnostics']) {
+      expect(screen.queryByRole('link', { name })).not.toBeInTheDocument()
+    }
     expect(within(screen.getByRole('navigation')).getByRole('link', { name: 'Core Status' })).toBeInTheDocument()
 
     fireEvent.click(within(screen.getByRole('navigation')).getByRole('link', { name: 'Management' }))
     expect(await screen.findByRole('heading', { name: 'Management' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Backup & updates' }))
+    expect(screen.queryByText('Deployment backup')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Console' }))
     await screen.findByText('Web')
     expect(screen.queryByText('Run mode')).not.toBeInTheDocument()

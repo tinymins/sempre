@@ -13,6 +13,7 @@ import type { Overview as OverviewData, RuntimeEvent, SystemStatus } from '../li
 import { Card, EmptyState, Badge, PageTitle } from '../components/ui'
 import { RuntimeChart, type ChartPoint } from '../components/RuntimeChart'
 import { AutoConfigureCard } from '../features/auto-config/AutoConfigureCard'
+import { OpenwrtCaptureSummary } from '../features/capture/OpenwrtCaptureSummary'
 import { modeLabel } from '../components/PrivateAccessRuntimePanel'
 import { networkAutomationDisplayPath, type NetworkAutomationDisplayPath } from '../lib/networkAutomation'
 import { privateAccessMode } from '../lib/privateAccess'
@@ -50,6 +51,7 @@ export function Overview() {
     <div className="space-y-6">
       <PageTitle title={t('overview')} />
       <SystemSummary system={system.data} simple={uiMode === 'simple'} />
+      {openwrt ? <OpenwrtCaptureSummary /> : null}
       {system.data && !openwrt && (!system.data.selected || !system.data.active) ? <AutoConfigureCard /> : null}
       {system.data && system.data.runtime.state !== 'running' ? (
         <EmptyState title={system.data.active ? t('coreNotRunning') : t('noCore')} detail={system.data.active ? t('coreNotRunningDetail') : openwrt ? (locale === 'zh-CN' ? '前往订阅配置添加远程订阅。' : 'Add a remote subscription under Subscriptions.') : t('noCoreDetail')} />
