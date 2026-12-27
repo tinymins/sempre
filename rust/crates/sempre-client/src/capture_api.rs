@@ -16,12 +16,15 @@ use serde_json::{Value, json};
 use crate::api::{AppState, api_error};
 
 const DHCP_CONFIG: &str = "/etc/config/dhcp";
+const ADGUARD_UCI: &str = "/etc/config/adguardhome";
 const DHCP_LEASES: &str = "/tmp/dhcp.leases";
 const PROC_ARP: &str = "/proc/net/arp";
-const ADGUARD_PATHS: [&str; 4] = [
+const ADGUARD_PATHS: [&str; 6] = [
+    "/etc/adguardhome/adguardhome.yaml",
+    "/etc/adguardhome/AdGuardHome.yaml",
     "/etc/AdGuardHome.yaml",
     "/etc/adguardhome.yaml",
-    "/etc/adguardhome/AdGuardHome.yaml",
+    "/etc/AdGuardHome/AdGuardHome.yaml",
     "/usr/bin/AdGuardHome/AdGuardHome.yaml",
 ];
 
@@ -129,11 +132,7 @@ fn build_snapshot(state: &AppState) -> Result<Value, sempre_manager::ManagerErro
     let lan_devices = parse_lan_devices(&leases, &arp);
 
     let dhcp_text = fs::read_to_string(DHCP_CONFIG).unwrap_or_default();
-    let adguard_file = ADGUARD_PATHS.into_iter().find_map(|path| {
-        fs::read_to_string(path)
-            .ok()
-            .map(|content| (path.to_owned(), content))
-    });
+    let adguard_file = read_adguard_config();
     let dns_topology = inspect_dns_topology(
         &settings,
         core_dns_port,
@@ -151,6 +150,30 @@ fn build_snapshot(state: &AppState) -> Result<Value, sempre_manager::ManagerErro
         "lan_devices": lan_devices,
         "dns_topology": dns_topology,
     }))
+}
+
+fn read_adguard_config() -> Option<(String, String)> {
+    let uci_path = fs::read_to_string(ADGUARD_UCI)
+        .ok()
+        .and_then(|text| parse_adguard_uci_config_path(&text));
+    uci_path
+        .into_iter()
+        .chain(ADGUARD_PATHS.into_iter().map(str::to_owned))
+        .find_map(|path| {
+            fs::read_to_string(&path)
+                .ok()
+                .map(|content| (path, content))
+        })
+}
+
+fn parse_adguard_uci_config_path(uci: &str) -> Option<String> {
+    uci.lines().find_map(|raw| {
+        let line = raw.trim();
+        let rest = line.strip_prefix("option")?.trim_start();
+        let value = rest.strip_prefix("config_file")?.trim();
+        let unquoted = value.trim_matches(['\'', '"']).trim();
+        (!unquoted.is_empty()).then(|| unquoted.to_owned())
+    })
 }
 
 fn resolve_core_dns_port(state: &AppState, status: &Value) -> u16 {
@@ -432,6 +455,11 @@ mod tests {
         assert_eq!(devices[1].ip, "192.168.1.20");
 
         let dhcp = "config dnsmasq\n\toption port '53'\n\tlist server '127.0.0.1#1053'\n";
+        let adg_uci = "config adguardhome 'config'\n\toption config_file '/etc/adguardhome/adguardhome.yaml'\n";
+        assert_eq!(
+            parse_adguard_uci_config_path(adg_uci).as_deref(),
+            Some("/etc/adguardhome/adguardhome.yaml")
+        );
         let adg = "dns:\n  port: 5553\n  cache_optimistic: true\n  upstream_dns:\n    - 127.0.0.1:1053\n    - https://dns.google/dns-query\n";
         let settings = CaptureSettings {
             front_dns_port: Some(5553),
