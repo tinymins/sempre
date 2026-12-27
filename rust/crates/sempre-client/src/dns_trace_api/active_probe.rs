@@ -23,8 +23,9 @@ use super::{
         normalize_query_types,
     },
     preview::{PreviewContext, preview_dnsmasq},
-    probe_driver::{load_active_core_json, probe_entry_once, read_resolv_auto, run_comparisons},
+    probe_driver::{probe_entry_once, run_comparisons},
     singbox_log::{CorrelatedSingBoxDns, correlate_singbox_logs},
+    system_resolver::{load_active_core_json, read_resolv_auto},
 };
 use crate::{
     api::AppState,
@@ -428,6 +429,9 @@ fn build_dnsmasq_context_node(domain: &str, qtype: &str) -> DnsTraceNode {
     let hosts = fs::read_to_string("/etc/hosts").unwrap_or_default();
     let pctx = PreviewContext {
         openwrt: true,
+        entry: "dnsmasq",
+        custom_dns: "",
+        system_nameserver: None,
         capture: None,
         dns_fallback: false,
         active_dns_port: 0,

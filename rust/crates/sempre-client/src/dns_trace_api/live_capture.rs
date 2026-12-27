@@ -16,12 +16,18 @@ use super::{
     adguard_log::{build_correlated_adg_node, filter_list_names, parse_querylog_entry},
     live_dnsmasq::{DnsmasqLogGuard, check_dnsmasq_logread, read_nft_dns_packets},
     model::{DnsQueryTrace, DnsResponseInfo, DnsTraceFinding, DnsTraceNode, Provenance},
-    probe_driver::load_active_core_json,
+    singbox_live::{
+        DirectSingBoxQuery, extract_direct_singbox_queries, is_known_encrypted_dns_destination,
+    },
     singbox_log::correlate_singbox_logs,
+    system_resolver::load_active_core_json,
 };
 use crate::{
     api::AppState,
-    capture_api::{adguard_auth::fetch_querylog, get_adguard_auth_meta, read_adguard_config},
+    capture_api::{
+        adguard_auth::fetch_querylog, get_adguard_auth_meta, read_adguard_config,
+        resolve_core_dns_port,
+    },
 };
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -48,8 +54,21 @@ pub(crate) async fn run_live_capture<F>(
         .parent()
         .unwrap_or(&layout.home)
         .to_path_buf();
-    let _dnsmasq_guard =
+    let mut dnsmasq_guard =
         DnsmasqLogGuard::acquire(&run_dir, input.capture_dnsmasq_log && layout.openwrt).await;
+    if let Some(warn) = dnsmasq_guard.warning.as_ref() {
+        send_event(
+            "live-finding",
+            serde_json::to_value(DnsTraceFinding {
+                code: "dnsmasq_temp_log_unavailable",
+                severity: "warning",
+                title: "dnsmasq 临时查询日志未启用".into(),
+                detail: warn.clone(),
+                evidence: Vec::new(),
+            })
+            .unwrap_or(Value::Null),
+        );
+    }
 
     let nft_before = read_nft_dns_packets().await;
     let core_client = crate::runtime_control_api::client(state).ok();
@@ -83,7 +102,7 @@ pub(crate) async fn run_live_capture<F>(
         }),
     );
 
-    let mut env = LiveLoopEnv::new(state, input, started_at, log_buffer);
+    let mut env = LiveLoopEnv::new(state, input, started_at, log_buffer).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(duration);
     while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(750)).await;
@@ -93,6 +112,7 @@ pub(crate) async fn run_live_capture<F>(
     if let Some(task) = log_task {
         task.abort();
     }
+    dnsmasq_guard.release().await;
     let nft_after = read_nft_dns_packets().await;
     send_event(
         "live-completed",
@@ -103,6 +123,7 @@ pub(crate) async fn run_live_capture<F>(
     );
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct LiveLoopEnv {
     client_filter: String,
     domain_filter: String,
@@ -111,22 +132,35 @@ struct LiveLoopEnv {
     fakeip_ranges: Vec<IpNet>,
     core_config: Option<Value>,
     filter_names: HashMap<i64, String>,
+    use_adguard_primary: bool,
+    dns_fallback: bool,
     web_port: u16,
     requires_auth: bool,
     adg_dns_port: u16,
+    core_dns_port: u16,
     log_buffer: Arc<Mutex<Vec<String>>>,
     seen_adg: HashSet<String>,
+    seen_sb_ctx: HashSet<String>,
     seen_bypass_conns: HashSet<String>,
     captured_count: usize,
 }
 
 impl LiveLoopEnv {
-    fn new(
+    async fn new(
         state: &AppState,
         input: &LiveCaptureInput,
         started_at: DateTime<Utc>,
         log_buffer: Arc<Mutex<Vec<String>>>,
     ) -> Self {
+        let cap_status = state.manager.capture_live_status().await;
+        let dns_fallback = cap_status["dns_fallback"].as_bool() == Some(true);
+        let core_dns_port = resolve_core_dns_port(state, &cap_status);
+        let has_front = state
+            .manager
+            .capture_settings()
+            .ok()
+            .and_then(|c| c.front_dns_port)
+            .is_some();
         let adg_file = read_adguard_config();
         let adg_yaml = adg_file.as_ref().map(|(_, y)| y.as_str());
         let (web_port, requires_auth) = get_adguard_auth_meta(adg_yaml);
@@ -143,11 +177,15 @@ impl LiveLoopEnv {
             fakeip_ranges: state.manager.runtime_fakeip_ranges().unwrap_or_default(),
             core_config: load_active_core_json(state),
             filter_names: filter_list_names(adg_yaml),
+            use_adguard_primary: has_front && !dns_fallback && adg_file.is_some(),
+            dns_fallback,
             web_port,
             requires_auth,
             adg_dns_port,
+            core_dns_port,
             log_buffer,
             seen_adg: HashSet::new(),
+            seen_sb_ctx: HashSet::new(),
             seen_bypass_conns: HashSet::new(),
             captured_count: 0,
         }
@@ -172,33 +210,132 @@ async fn poll_live_tick<F>(
     };
     inspect_encrypted_dns_bypass(&conns, env, send_event);
 
-    let search = (!env.domain_filter.is_empty()).then_some(env.domain_filter.as_str());
-    let crate::capture_api::adguard_auth::AdGuardQueryLogResult::Entries(items) =
-        fetch_querylog(state, env.web_port, env.requires_auth, search, 35).await
-    else {
-        return;
-    };
+    if env.use_adguard_primary {
+        let search = (!env.domain_filter.is_empty()).then_some(env.domain_filter.as_str());
+        if let crate::capture_api::adguard_auth::AdGuardQueryLogResult::Entries(items) =
+            fetch_querylog(state, env.web_port, env.requires_auth, search, 35).await
+        {
+            for raw in items.iter().rev() {
+                let Some(entry) = parse_querylog_entry(raw, &env.fakeip_ranges) else {
+                    continue;
+                };
+                if !matches_live_filters(&entry, env) {
+                    continue;
+                }
+                let key = format!(
+                    "{}|{}|{}|{}",
+                    entry.time_rfc3339, entry.client, entry.qname, entry.qtype
+                );
+                if !env.seen_adg.insert(key) {
+                    continue;
+                }
+                let trace = build_live_query_trace(&entry, &conns, env).await;
+                env.captured_count += 1;
+                send_event(
+                    "live-query",
+                    serde_json::to_value(trace).unwrap_or(Value::Null),
+                );
+            }
+            return;
+        }
+    }
 
-    for raw in items.iter().rev() {
-        let Some(entry) = parse_querylog_entry(raw, &env.fakeip_ranges) else {
-            continue;
-        };
-        if !matches_live_filters(&entry, env) {
+    poll_direct_singbox_queries(&conns, env, send_event).await;
+}
+
+async fn poll_direct_singbox_queries<F>(
+    conns: &[Connection],
+    env: &mut LiveLoopEnv,
+    send_event: &mut F,
+) where
+    F: FnMut(&'static str, Value) + Send,
+{
+    let lines_snapshot = env.log_buffer.lock().expect("live log buffer").clone();
+    for item in extract_direct_singbox_queries(&lines_snapshot, &env.fakeip_ranges) {
+        if !env.client_filter.is_empty() && item.client != env.client_filter {
             continue;
         }
-        let key = format!(
-            "{}|{}|{}|{}",
-            entry.time_rfc3339, entry.client, entry.qname, entry.qtype
-        );
-        if !env.seen_adg.insert(key) {
+        if !env.domain_filter.is_empty() && !item.qname.contains(&env.domain_filter) {
             continue;
         }
-        let trace = build_live_query_trace(&entry, &conns, env).await;
+        if !env.seen_sb_ctx.insert(item.ctx_id.clone()) {
+            continue;
+        }
+        let trace = build_direct_singbox_trace(&item, &lines_snapshot, conns, env).await;
         env.captured_count += 1;
         send_event(
             "live-query",
             serde_json::to_value(trace).unwrap_or(Value::Null),
         );
+    }
+}
+
+async fn build_direct_singbox_trace(
+    item: &DirectSingBoxQuery,
+    lines_snapshot: &[String],
+    conns: &[Connection],
+    env: &LiveLoopEnv,
+) -> DnsQueryTrace {
+    let cap_detail = if env.dns_fallback {
+        format!(
+            "前置故障降级中：客户端 `{}` → sing-box (:{})",
+            item.client, env.core_dns_port
+        )
+    } else {
+        format!(
+            "客户端 `{}` → sing-box (:{})",
+            item.client, env.core_dns_port
+        )
+    };
+    let mut nodes = vec![DnsTraceNode {
+        id: format!("live-cap-sb-{}", item.ctx_id),
+        component: "openwrt_capture",
+        title: "LAN 客户端请求已进入 sing-box DNS".into(),
+        status: if env.dns_fallback {
+            "warning"
+        } else {
+            "passed"
+        },
+        provenance: Provenance::LogCorrelated,
+        ambiguous: false,
+        detail: cap_detail,
+        query_name: Some(item.qname.clone()),
+        query_type: Some(item.qtype.clone()),
+        rule: None,
+        transport: None,
+        response: None,
+        evidence: vec![format!("ctx_id={}; client={}", item.ctx_id, item.client)],
+        children: Vec::new(),
+    }];
+    let sb = correlate_singbox_logs(
+        &item.qname,
+        &item.qtype,
+        lines_snapshot,
+        env.core_config.as_ref(),
+        conns,
+        &env.fakeip_ranges,
+    );
+    if let Some(sb_node) = sb.node {
+        nodes.push(sb_node);
+    }
+    if env.capture_dnsmasq_log
+        && sb.probed_local_upstream
+        && let Some(dm_node) = check_dnsmasq_logread(&item.qname, &item.qtype).await
+    {
+        nodes.push(dm_node);
+    }
+    DnsQueryTrace {
+        query_name: item.qname.clone(),
+        query_type: item.qtype.clone(),
+        elapsed_ms: item.elapsed_ms,
+        client: Some(item.client.clone()),
+        observed_at: Some(Utc::now().to_rfc3339()),
+        final_response: Some(DnsResponseInfo {
+            rcode: item.rcode.clone(),
+            answers: item.answers.clone(),
+            elapsed_ms: item.elapsed_ms,
+        }),
+        nodes,
     }
 }
 
@@ -341,30 +478,4 @@ where
             );
         }
     }
-}
-
-fn is_known_encrypted_dns_destination(host: &str, ip: &str, port: &str) -> bool {
-    if port == "853" {
-        return true;
-    }
-    if port != "443" {
-        return false;
-    }
-    let h = host.to_ascii_lowercase();
-    [
-        "dns.google",
-        "cloudflare-dns.com",
-        "one.one.one.one",
-        "dns.quad9.net",
-        "doh.pub",
-        "dns.alidns.com",
-        "doh.360.cn",
-        "mask.icloud.com",
-    ]
-    .iter()
-    .any(|d| h == *d || h.ends_with(&format!(".{d}")))
-        || matches!(
-            ip,
-            "8.8.8.8" | "8.8.4.4" | "1.1.1.1" | "1.0.0.1" | "9.9.9.9" | "223.5.5.5"
-        )
 }

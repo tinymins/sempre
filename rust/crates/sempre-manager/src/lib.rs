@@ -70,7 +70,7 @@ pub use application_uninstall::{ApplicationUninstall, uninstall_application};
 pub use auto_config::{
     AutoConfigApplyResult, AutoConfigCandidate, AutoConfigCheck, AutoConfigReport,
 };
-pub use config::{CurrentConfig, MAX_CONFIG_SIZE};
+pub use config::{CurrentConfig, EffectiveConfig, MAX_CONFIG_SIZE};
 pub use context::{ConfigurationContext, ConfigurationTarget, RunningCore};
 pub use core_download_task::CoreDownloadTask;
 pub use dns_listener::{DnsFrontendStatus, DnsPort53Status};

@@ -1,14 +1,17 @@
-//! Crash-safe temporary `dnsmasq` query-log guard and `nftables` counter helper for `OpenWrt` live capture.
+//! Zero-UCI-mutation temporary `dnsmasq` query-log guard in tmpfs RAM (`/tmp/dnsmasq*.d`)
+//! and `nftables` counter helper for `OpenWrt` live capture.
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
 use tokio::process::Command;
+use tracing::warn;
 
 use super::model::{DnsTraceNode, Provenance};
 
 const DNSMASQ_MARKER: &str = "dnsmasq-debug-log.active";
+const TEMP_CONF_NAME: &str = "sempre-debug-log.conf";
 
 pub(crate) fn cleanup_stale_dnsmasq_debug_log(layout: &sempre_state::Layout) {
     if !layout.openwrt {
@@ -19,35 +22,82 @@ pub(crate) fn cleanup_stale_dnsmasq_debug_log(layout: &sempre_state::Layout) {
     if !marker.is_file() {
         return;
     }
-    let prev = fs::read_to_string(&marker).unwrap_or_default();
-    let _ = fs::remove_file(&marker);
+    let conf_path = fs::read_to_string(&marker).unwrap_or_default();
     std::thread::spawn(move || {
-        restore_dnsmasq_logqueries_sync(prev.trim());
+        let _ = restore_temp_conf_sync(Path::new(conf_path.trim()), &marker);
     });
 }
 
-fn restore_dnsmasq_logqueries_sync(prev: &str) {
-    if prev.is_empty() {
-        let _ = std::process::Command::new("uci")
-            .args(["-q", "delete", "dhcp.@dnsmasq[0].logqueries"])
-            .status();
-    } else {
-        let _ = std::process::Command::new("uci")
-            .args(["set", &format!("dhcp.@dnsmasq[0].logqueries={prev}")])
-            .status();
+fn discover_ram_dnsmasq_conf_dir() -> Result<Option<PathBuf>, String> {
+    let entries = fs::read_dir("/var/etc")
+        .map_err(|e| format!("无法读取 /var/etc 检查 dnsmasq 运行配置: {e}"))?;
+    let mut found_dir = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with("dnsmasq.conf.") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        if text
+            .lines()
+            .any(|line| line.trim().starts_with("log-queries"))
+        {
+            // Already enabled by user configuration; no temporary override needed.
+            return Ok(None);
+        }
+        for line in text.lines() {
+            if let Some(dir) = line.trim().strip_prefix("conf-dir=") {
+                let clean = dir.split(',').next().unwrap_or(dir).trim();
+                if (clean.starts_with("/tmp/") || clean.starts_with("/var/"))
+                    && !clean.contains("..")
+                {
+                    found_dir = Some(PathBuf::from(clean));
+                }
+            }
+        }
     }
-    let _ = std::process::Command::new("uci")
-        .args(["commit", "dhcp"])
-        .status();
-    let _ = std::process::Command::new("/etc/init.d/dnsmasq")
-        .arg("reload")
-        .status();
+    found_dir.map_or_else(
+        || Err("未找到位于内存 (/tmp) 的 dnsmasq conf-dir，已拒绝修改 /etc/config/dhcp".into()),
+        |dir| Ok(Some(dir)),
+    )
+}
+
+fn restore_temp_conf_sync(conf_file: &Path, marker: &Path) -> Result<(), String> {
+    if !conf_file.as_os_str().is_empty()
+        && (conf_file.starts_with("/tmp/") || conf_file.starts_with("/var/"))
+        && conf_file.exists()
+        && let Err(err) = fs::remove_file(conf_file)
+    {
+        let msg = format!(
+            "删除临时 dnsmasq 日志配置 {} 失败: {err}",
+            conf_file.display()
+        );
+        warn!("{msg}");
+        return Err(msg);
+    }
+    let status = std::process::Command::new("/etc/init.d/dnsmasq")
+        .arg("restart")
+        .status()
+        .map_err(|err| format!("重启 dnsmasq 恢复日志配置失败: {err}"))?;
+    if !status.success() {
+        let msg = format!("dnsmasq restart 退出码异常: {status}");
+        warn!("{msg}");
+        return Err(msg);
+    }
+    let _ = fs::remove_file(marker);
+    Ok(())
 }
 
 pub(super) struct DnsmasqLogGuard {
     marker: PathBuf,
-    previous: String,
+    conf_file: PathBuf,
     active: bool,
+    pub(super) warning: Option<String>,
 }
 
 impl DnsmasqLogGuard {
@@ -56,39 +106,82 @@ impl DnsmasqLogGuard {
         if !enable {
             return Self {
                 marker,
-                previous: String::new(),
+                conf_file: PathBuf::new(),
                 active: false,
+                warning: None,
             };
         }
-        let prev = Command::new("uci")
-            .args(["-q", "get", "dhcp.@dnsmasq[0].logqueries"])
-            .output()
-            .await
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-            .unwrap_or_default();
-        if prev == "1" {
+        let conf_dir = match discover_ram_dnsmasq_conf_dir() {
+            Ok(Some(dir)) => dir,
+            Ok(None) => {
+                return Self {
+                    marker,
+                    conf_file: PathBuf::new(),
+                    active: false,
+                    warning: None,
+                };
+            }
+            Err(msg) => {
+                return Self {
+                    marker,
+                    conf_file: PathBuf::new(),
+                    active: false,
+                    warning: Some(msg),
+                };
+            }
+        };
+        if let Err(err) = fs::create_dir_all(&conf_dir) {
             return Self {
                 marker,
-                previous: prev,
+                conf_file: PathBuf::new(),
                 active: false,
+                warning: Some(format!("创建 {} 失败: {err}", conf_dir.display())),
             };
         }
-        let _ = fs::write(&marker, &prev);
-        let _ = Command::new("uci")
-            .args(["set", "dhcp.@dnsmasq[0].logqueries=1"])
+        let conf_file = conf_dir.join(TEMP_CONF_NAME);
+        let _ = fs::write(&marker, conf_file.display().to_string());
+        if let Err(err) = fs::write(&conf_file, "log-queries=extra\n") {
+            let _ = fs::remove_file(&marker);
+            return Self {
+                marker,
+                conf_file: PathBuf::new(),
+                active: false,
+                warning: Some(format!("写入临时日志配置失败: {err}")),
+            };
+        }
+        let ok = Command::new("/etc/init.d/dnsmasq")
+            .arg("restart")
             .status()
-            .await;
-        let _ = Command::new("uci").args(["commit", "dhcp"]).status().await;
-        let _ = Command::new("/etc/init.d/dnsmasq")
-            .arg("reload")
-            .status()
-            .await;
+            .await
+            .is_ok_and(|s| s.success());
+        if !ok {
+            let _ = fs::remove_file(&conf_file);
+            return Self {
+                marker,
+                conf_file: PathBuf::new(),
+                active: false,
+                warning: Some("应用临时 dnsmasq 查询日志失败，已回退".into()),
+            };
+        }
         Self {
             marker,
-            previous: prev,
+            conf_file,
             active: true,
+            warning: None,
         }
+    }
+
+    pub(super) async fn release(&mut self) -> Option<String> {
+        if !self.active {
+            return None;
+        }
+        self.active = false;
+        let conf = self.conf_file.clone();
+        let marker = self.marker.clone();
+        tokio::task::spawn_blocking(move || restore_temp_conf_sync(&conf, &marker).err())
+            .await
+            .ok()
+            .flatten()
     }
 }
 
@@ -97,10 +190,11 @@ impl Drop for DnsmasqLogGuard {
         if !self.active {
             return;
         }
-        let prev = self.previous.clone();
-        let _ = fs::remove_file(&self.marker);
+        self.active = false;
+        let conf = self.conf_file.clone();
+        let marker = self.marker.clone();
         std::thread::spawn(move || {
-            restore_dnsmasq_logqueries_sync(&prev);
+            let _ = restore_temp_conf_sync(&conf, &marker);
         });
     }
 }

@@ -2,18 +2,23 @@
 use sempre_transparent::CaptureSettings;
 use serde_json::Value;
 
+pub(crate) use super::preview_openwrt::preview_dnsmasq;
 use super::{
     model::{
         DnsQueryTrace, DnsRuleHit, DnsTraceNode, DnsTraceReport, DnsTransportInfo, Provenance,
     },
     preview_adguard::{AdgPreviewOutcome, preview_adguard_yaml},
     preview_core::preview_singbox_dns,
+    preview_openwrt::{OpenwrtNextHop, preview_openwrt_capture},
 };
 
 pub(crate) type FrontendPreviewFn<'a> = &'a dyn Fn(&str, &str) -> Vec<sempre_dns::FrontendRuleStep>;
 
 pub(crate) struct PreviewContext<'a> {
     pub openwrt: bool,
+    pub entry: &'a str,
+    pub custom_dns: &'a str,
+    pub system_nameserver: Option<&'a str>,
     pub capture: Option<&'a CaptureSettings>,
     pub dns_fallback: bool,
     pub active_dns_port: u16,
@@ -78,11 +83,17 @@ pub(crate) fn build_preview_report(
         })
         .collect();
 
+    let resolved_entry = if ctx.entry.trim().is_empty() {
+        "preview"
+    } else {
+        ctx.entry.trim()
+    };
+
     DnsTraceReport {
         mode: "preview",
         domain: domain.into(),
         is_ip_literal: false,
-        entry: "preview".into(),
+        entry: resolved_entry.into(),
         query_types: query_types.to_vec(),
         queries,
         comparisons: Vec::new(),
@@ -95,6 +106,19 @@ fn build_preview_nodes_for_qtype(
     qtype: &str,
     ctx: &PreviewContext<'_>,
 ) -> Vec<DnsTraceNode> {
+    match ctx.entry.trim() {
+        "custom" => return vec![build_custom_preview_node(domain, qtype, ctx.custom_dns)],
+        "dnsmasq" => return vec![preview_dnsmasq(domain, qtype, ctx)],
+        "core" => {
+            let mut out = Vec::new();
+            append_core_preview(domain, qtype, ctx, &mut out);
+            return out;
+        }
+        "adguard" => return preview_from_adguard(domain, qtype, ctx),
+        "system" => return preview_from_system(domain, qtype, ctx),
+        _ => {}
+    }
+
     let mut nodes = Vec::new();
     if ctx.openwrt {
         let (capture_node, next_hop) = preview_openwrt_capture(domain, qtype, ctx);
@@ -116,10 +140,27 @@ fn build_preview_nodes_for_qtype(
             }
             OpenwrtNextHop::Core => {}
         }
-    } else if let Some(frontend_fn) = ctx.frontend_steps {
-        nodes.push(build_frontend_preview_node(domain, qtype, frontend_fn));
+        append_core_preview(domain, qtype, ctx, &mut nodes);
+        return nodes;
     }
 
+    if let Some(frontend_fn) = ctx.frontend_steps {
+        let (fe_node, forwards_to_core) = build_frontend_preview_node(domain, qtype, frontend_fn);
+        nodes.push(fe_node);
+        if !forwards_to_core {
+            return nodes;
+        }
+    }
+    append_core_preview(domain, qtype, ctx, &mut nodes);
+    nodes
+}
+
+fn append_core_preview(
+    domain: &str,
+    qtype: &str,
+    ctx: &PreviewContext<'_>,
+    nodes: &mut Vec<DnsTraceNode>,
+) {
     if let Some(core_cfg) = ctx.core_config {
         let (core_node, touches_local_dnsmasq) = preview_singbox_dns(domain, qtype, core_cfg);
         nodes.push(core_node);
@@ -127,15 +168,108 @@ fn build_preview_nodes_for_qtype(
             nodes.push(preview_dnsmasq(domain, qtype, ctx));
         }
     }
+}
+
+fn preview_from_adguard(domain: &str, qtype: &str, ctx: &PreviewContext<'_>) -> Vec<DnsTraceNode> {
+    let adg_port = ctx.capture.and_then(|c| c.front_dns_port).unwrap_or(5553);
+    let (adg_node, outcome) =
+        preview_adguard_yaml(domain, qtype, adg_port, ctx.adguard_yaml, ctx.core_dns_port);
+    let mut nodes = vec![adg_node];
+    match outcome {
+        AdgPreviewOutcome::Terminated => {}
+        AdgPreviewOutcome::Dnsmasq => nodes.push(preview_dnsmasq(domain, qtype, ctx)),
+        AdgPreviewOutcome::Core => append_core_preview(domain, qtype, ctx, &mut nodes),
+    }
     nodes
+}
+
+fn preview_from_system(domain: &str, qtype: &str, ctx: &PreviewContext<'_>) -> Vec<DnsTraceNode> {
+    let ns = ctx.system_nameserver.unwrap_or(if ctx.openwrt {
+        "/etc/resolv.conf"
+    } else {
+        "OS resolver"
+    });
+    let mut nodes = vec![DnsTraceNode {
+        id: format!("preview-sys-{qtype}"),
+        component: "system_resolver",
+        title: format!("系统默认 DNS ({ns})"),
+        status: "info",
+        provenance: Provenance::RuleInferred,
+        ambiguous: false,
+        detail: if ctx.openwrt {
+            format!("路由器本机进程通过 `{ns}` 解析，不经过 nftables LAN prerouting 劫持")
+        } else {
+            format!("操作系统当前主 DNS 指向 `{ns}`")
+        },
+        query_name: Some(domain.into()),
+        query_type: Some(qtype.into()),
+        rule: None,
+        transport: Some(DnsTransportInfo {
+            server: ns.into(),
+            protocol: "dns".into(),
+            outbound_tag: None,
+            proxy_chain: Vec::new(),
+        }),
+        response: None,
+        evidence: Vec::new(),
+        children: Vec::new(),
+    }];
+    if ctx.openwrt
+        && (ns.starts_with("127.0.0.1") || ns == "/etc/resolv.conf")
+        && ctx.dnsmasq_port == 53
+    {
+        nodes.push(preview_dnsmasq(domain, qtype, ctx));
+    } else if !ctx.openwrt
+        && let Some(frontend_fn) = ctx.frontend_steps
+        && (ns.starts_with("127.0.0.1") || ns == "OS resolver")
+    {
+        let (fe_node, forwards_to_core) = build_frontend_preview_node(domain, qtype, frontend_fn);
+        nodes.push(fe_node);
+        if forwards_to_core {
+            append_core_preview(domain, qtype, ctx, &mut nodes);
+        }
+    }
+    nodes
+}
+
+fn build_custom_preview_node(domain: &str, qtype: &str, custom_dns: &str) -> DnsTraceNode {
+    DnsTraceNode {
+        id: format!("preview-custom-{qtype}"),
+        component: "custom_dns",
+        title: format!("直连自定义 DNS ({custom_dns})"),
+        status: "info",
+        provenance: Provenance::RuleInferred,
+        ambiguous: false,
+        detail: format!("直接向 `{custom_dns}` 发送查询，绕过本机/路由器本地 DNS 分流规则"),
+        query_name: Some(domain.into()),
+        query_type: Some(qtype.into()),
+        rule: None,
+        transport: Some(DnsTransportInfo {
+            server: custom_dns.into(),
+            protocol: if custom_dns.starts_with("https://") {
+                "doh".into()
+            } else if custom_dns.starts_with("tls://") {
+                "dot".into()
+            } else {
+                "dns".into()
+            },
+            outbound_tag: None,
+            proxy_chain: Vec::new(),
+        }),
+        response: None,
+        evidence: Vec::new(),
+        children: Vec::new(),
+    }
 }
 
 fn build_frontend_preview_node(
     domain: &str,
     qtype: &str,
     frontend_fn: FrontendPreviewFn<'_>,
-) -> DnsTraceNode {
-    let children = frontend_fn(domain, qtype)
+) -> (DnsTraceNode, bool) {
+    let raw_steps = frontend_fn(domain, qtype);
+    let forwards_to_core = raw_steps.last().is_some_and(|step| step.forwards_to_core);
+    let children = raw_steps
         .iter()
         .enumerate()
         .map(|(idx, step)| {
@@ -159,14 +293,18 @@ fn build_frontend_preview_node(
             )
         })
         .collect();
-    DnsTraceNode {
+    let node = DnsTraceNode {
         id: format!("preview-fe-{qtype}"),
         component: "sempre_frontend",
         title: "Sempre 前置 DNS · 规则推演".into(),
         status: "info",
         provenance: Provenance::RuleInferred,
         ambiguous: false,
-        detail: "根据当前运行中的前置解析器策略逐条推演".into(),
+        detail: if forwards_to_core {
+            "前置未直接终结或需回退至受管核心，继续进入核心 DNS 规则推演".into()
+        } else {
+            "查询已在 Sempre 前置 DNS 终结（重写/拒绝/直连上游），不再转发至核心 DNS".into()
+        },
         query_name: Some(domain.into()),
         query_type: Some(qtype.into()),
         rule: None,
@@ -174,197 +312,8 @@ fn build_frontend_preview_node(
         response: None,
         evidence: Vec::new(),
         children,
-    }
-}
-
-enum OpenwrtNextHop {
-    Bypass,
-    AdGuard(u16),
-    Core,
-}
-
-fn preview_openwrt_capture(
-    domain: &str,
-    qtype: &str,
-    ctx: &PreviewContext<'_>,
-) -> (DnsTraceNode, OpenwrtNextHop) {
-    if let Some(early) = check_capture_bypass(qtype, ctx) {
-        return (early, OpenwrtNextHop::Bypass);
-    }
-    let cap = ctx.capture.expect("checked above");
-    let target_port = if ctx.active_dns_port != 0 {
-        ctx.active_dns_port
-    } else {
-        cap.front_dns_port.unwrap_or(ctx.core_dns_port)
     };
-    let to_adg =
-        cap.front_dns_port.is_some() && !ctx.dns_fallback && target_port != ctx.core_dns_port;
-    let scope = if cap.intercept_all_dns {
-        "拦截全部 53 端口 DNS 请求"
-    } else {
-        "仅拦截发往路由器本机 IP:53 的请求"
-    };
-    let detail = if to_adg {
-        format!("{scope} → 重定向至 AdGuard Home :{target_port}")
-    } else if ctx.dns_fallback {
-        format!("{scope} → 前置故障降级中，直接重定向至 sing-box :{target_port}")
-    } else {
-        format!("{scope} → 直接重定向至 sing-box :{target_port}")
-    };
-    let node = DnsTraceNode {
-        id: format!("preview-cap-{qtype}"),
-        component: "openwrt_capture",
-        title: "OpenWrt DNS 透明接管 (nftables)".into(),
-        status: if ctx.dns_fallback {
-            "warning"
-        } else {
-            "passed"
-        },
-        provenance: Provenance::RuleInferred,
-        ambiguous: false,
-        detail,
-        query_name: Some(domain.into()),
-        query_type: Some(qtype.into()),
-        rule: Some(DnsRuleHit {
-            source: "table inet sempre_capture".into(),
-            expression: if cap.intercept_all_dns {
-                "iifname @lan_devices meta l4proto { tcp, udp } th dport 53".into()
-            } else {
-                "iifname @lan_devices fib daddr type local th dport 53".into()
-            },
-            matched: Some(true),
-            action: format!("redirect to :{target_port}"),
-        }),
-        transport: Some(DnsTransportInfo {
-            server: format!("127.0.0.1:{target_port}"),
-            protocol: "udp/tcp".into(),
-            outbound_tag: None,
-            proxy_chain: Vec::new(),
-        }),
-        response: None,
-        evidence: vec![format!("intercept_all_dns={}", cap.intercept_all_dns)],
-        children: Vec::new(),
-    };
-    let hop = if to_adg {
-        OpenwrtNextHop::AdGuard(target_port)
-    } else {
-        OpenwrtNextHop::Core
-    };
-    (node, hop)
-}
-
-fn check_capture_bypass(qtype: &str, ctx: &PreviewContext<'_>) -> Option<DnsTraceNode> {
-    let Some(cap) = ctx.capture else {
-        return Some(simple_rule_child(
-            &format!("preview-cap-{qtype}"),
-            "openwrt_capture",
-            "OpenWrt DNS 接管",
-            "skipped",
-            "capture",
-            Some(false),
-            "未读取到透明接管配置",
-        ));
-    };
-    if !cap.enabled {
-        return Some(simple_rule_child(
-            &format!("preview-cap-{qtype}"),
-            "openwrt_capture",
-            "OpenWrt DNS 接管（已停用）",
-            "skipped",
-            "capture.enabled",
-            Some(false),
-            "透明接管关闭，LAN 查询由路由器默认 dnsmasq 处理",
-        ));
-    }
-    if ctx.client_mac.is_some_and(|mac| {
-        cap.bypass_macs
-            .iter()
-            .any(|item| item.eq_ignore_ascii_case(mac))
-    }) {
-        return Some(simple_rule_child(
-            &format!("preview-cap-{qtype}"),
-            "openwrt_capture",
-            "OpenWrt DNS 接管 · 命中 MAC 绕过",
-            "warning",
-            "ether saddr @bypass_macs",
-            Some(true),
-            "客户端 MAC 在绕过列表中，DNS 不重定向至前置/内核",
-        ));
-    }
-    None
-}
-
-pub(crate) fn preview_dnsmasq(domain: &str, qtype: &str, ctx: &PreviewContext<'_>) -> DnsTraceNode {
-    if let Some(ip) = lookup_local_lease_or_host(domain, ctx.dhcp_leases, ctx.etc_hosts) {
-        return simple_rule_child(
-            &format!("preview-dnsmasq-{qtype}"),
-            "dnsmasq",
-            &format!("dnsmasq (:{}) · 命中本地主机/DHCP 租约", ctx.dnsmasq_port),
-            "passed",
-            domain,
-            Some(true),
-            &format!("命中 DHCP 租约或 /etc/hosts → {ip}（不向上游转发）"),
-        );
-    }
-    let upstreams: Vec<String> = if ctx.dnsmasq_servers.is_empty() {
-        ctx.resolv_auto_servers.to_vec()
-    } else {
-        ctx.dnsmasq_servers.to_vec()
-    };
-    let up_desc = if upstreams.is_empty() {
-        "WAN 接口上级运营商 DNS".into()
-    } else {
-        upstreams.join(", ")
-    };
-    DnsTraceNode {
-        id: format!("preview-dnsmasq-{qtype}"),
-        component: "dnsmasq",
-        title: format!("dnsmasq (:{}) → 国内/WAN 上游", ctx.dnsmasq_port),
-        status: "info",
-        provenance: Provenance::RuleInferred,
-        ambiguous: false,
-        detail: format!("未命中本地 DHCP 租约 → 转发至上游 DNS ({up_desc})"),
-        query_name: Some(domain.into()),
-        query_type: Some(qtype.into()),
-        rule: None,
-        transport: Some(DnsTransportInfo {
-            server: up_desc,
-            protocol: "udp".into(),
-            outbound_tag: Some("DIRECT (WAN)".into()),
-            proxy_chain: Vec::new(),
-        }),
-        response: None,
-        evidence: Vec::new(),
-        children: Vec::new(),
-    }
-}
-
-pub(crate) fn lookup_local_lease_or_host(
-    domain: &str,
-    leases: &str,
-    etc_hosts: &str,
-) -> Option<String> {
-    let clean = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    let short = clean.strip_suffix(".lan").unwrap_or(&clean);
-    for line in leases.lines() {
-        let mut fields = line.split_whitespace();
-        let (_exp, _mac) = (fields.next(), fields.next());
-        let (Some(ip), Some(host)) = (fields.next(), fields.next()) else {
-            continue;
-        };
-        if host != "*" && (host.eq_ignore_ascii_case(&clean) || host.eq_ignore_ascii_case(short)) {
-            return Some(ip.to_owned());
-        }
-    }
-    for line in etc_hosts.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        let mut fields = line.split_whitespace();
-        let Some(ip) = fields.next() else { continue };
-        if fields.any(|alias| alias.eq_ignore_ascii_case(&clean)) {
-            return Some(ip.to_owned());
-        }
-    }
-    None
+    (node, forwards_to_core)
 }
 
 pub(super) fn simple_rule_child(

@@ -1,6 +1,5 @@
 //! Low-level single-entry DNS probes and multi-entry comparison runner.
 use std::{
-    fs,
     net::IpAddr,
     time::{Duration, Instant},
 };
@@ -9,9 +8,12 @@ use ipnet::IpNet;
 use sempre_dns::{ParsedDnsAnswer, probe_dns_detailed};
 use serde_json::Value;
 
-use super::model::{
-    DnsAnswerItem, DnsEntryComparisonRow, DnsEntryOption, DnsResponseInfo, DnsTraceNode,
-    DnsTransportInfo, Provenance, is_fake_ip, map_parsed_answers,
+use super::{
+    model::{
+        DnsAnswerItem, DnsEntryComparisonRow, DnsEntryOption, DnsResponseInfo, DnsTraceNode,
+        DnsTransportInfo, Provenance, is_fake_ip, map_parsed_answers,
+    },
+    system_resolver::{discover_primary_system_nameserver, normalize_custom_endpoint},
 };
 use crate::api::AppState;
 
@@ -153,15 +155,62 @@ async fn probe_core_clash_api(
 }
 
 async fn probe_os_system_dns(domain: &str, qtype: &str, fakeip_ranges: &[IpNet]) -> ProbeOutcome {
+    // Prefer a direct DNS wire query against the OS's configured system nameserver when
+    // discoverable so non-IP types (HTTPS, CNAME, TXT) and TTL/RCODE are genuinely measured.
+    if let Some(ns_endpoint) = discover_primary_system_nameserver().await
+        && let Ok(ex) = probe_dns_detailed(&ns_endpoint, domain, qtype).await
+    {
+        let answers = map_parsed_answers(&ex.answers, fakeip_ranges);
+        let resp = DnsResponseInfo {
+            rcode: ex.rcode_name.into(),
+            answers,
+            elapsed_ms: ex.elapsed_ms,
+        };
+        let label = format!("系统解析器 ({ns_endpoint})");
+        return ProbeOutcome {
+            extra_nodes: Vec::new(),
+            final_node: final_answer_node(domain, qtype, &label, &resp),
+            response: Some(resp),
+            ips: ex.addresses,
+        };
+    }
+
+    // `getaddrinfo` (`lookup_host`) can ONLY resolve A and AAAA host addresses.
+    // Never return A/AAAA IPs under an HTTPS/CNAME/TXT query!
+    if !matches!(qtype, "A" | "AAAA") {
+        return ProbeOutcome {
+            extra_nodes: Vec::new(),
+            final_node: DnsTraceNode {
+                id: format!("final-unobs-{qtype}"),
+                component: "system_resolver",
+                title: format!("系统解析器未观测 {qtype} 原始记录"),
+                status: "info",
+                provenance: Provenance::Unobserved,
+                ambiguous: false,
+                detail: format!(
+                    "当前平台系统地址解析接口 (getaddrinfo) 仅支持 A/AAAA 地址查询，无法读取 {qtype} 原始记录；请改选前置 DNS、核心 DNS 或自定义 DNS 入口实测。"
+                ),
+                query_name: Some(domain.into()),
+                query_type: Some(qtype.into()),
+                rule: None,
+                transport: None,
+                response: None,
+                evidence: Vec::new(),
+                children: Vec::new(),
+            },
+            response: None,
+            ips: Vec::new(),
+        };
+    }
+
     let t0 = Instant::now();
     match tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((domain, 0))).await {
         Ok(Ok(iter)) => {
             let elapsed_ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
             let mut ips = Vec::new();
             for addr in iter.map(|s| s.ip()) {
-                let matches_family = (qtype == "A" && addr.is_ipv4())
-                    || (qtype == "AAAA" && addr.is_ipv6())
-                    || (qtype != "A" && qtype != "AAAA");
+                let matches_family =
+                    (qtype == "A" && addr.is_ipv4()) || (qtype == "AAAA" && addr.is_ipv6());
                 if matches_family && !ips.contains(&addr) {
                     ips.push(addr);
                 }
@@ -169,7 +218,7 @@ async fn probe_os_system_dns(domain: &str, qtype: &str, fakeip_ranges: &[IpNet])
             let answers = ips
                 .iter()
                 .map(|ip| DnsAnswerItem {
-                    record_type: if ip.is_ipv4() { "A" } else { "AAAA" }.into(),
+                    record_type: qtype.into(),
                     value: ip.to_string(),
                     ttl: None,
                     is_fake_ip: is_fake_ip(*ip, fakeip_ranges),
@@ -182,7 +231,7 @@ async fn probe_os_system_dns(domain: &str, qtype: &str, fakeip_ranges: &[IpNet])
             };
             ProbeOutcome {
                 extra_nodes: Vec::new(),
-                final_node: final_answer_node(domain, qtype, "系统解析器 (OS)", &resp),
+                final_node: final_answer_node(domain, qtype, "系统解析器 (OS getaddrinfo)", &resp),
                 response: Some(resp),
                 ips,
             }
@@ -219,13 +268,14 @@ pub(super) async fn run_comparisons(
                 error: None,
             });
         } else {
+            let unobs = out.final_node.provenance == Provenance::Unobserved;
             rows.push(DnsEntryComparisonRow {
                 entry_id: opt.id.clone(),
                 label: opt.label.clone(),
                 endpoint: opt.endpoint.clone(),
                 query_type: qtype.into(),
-                status: "failed",
-                rcode: "ERROR".into(),
+                status: if unobs { "skipped" } else { "failed" },
+                rcode: if unobs { "UNOBSERVED" } else { "ERROR" }.into(),
                 answers: Vec::new(),
                 elapsed_ms: 0,
                 error: Some(out.final_node.detail),
@@ -343,32 +393,4 @@ fn parse_doh_json_answers(
         });
     }
     (map_parsed_answers(&raw, fakeip_ranges), ips)
-}
-
-fn normalize_custom_endpoint(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "223.5.5.5:53".into();
-    }
-    if trimmed.contains("://") || trimmed.contains(':') {
-        trimmed.into()
-    } else {
-        format!("{trimmed}:53")
-    }
-}
-
-pub(crate) fn load_active_core_json(state: &AppState) -> Option<Value> {
-    let current = state.manager.current_config().ok()?;
-    serde_json::from_str(&current.content).ok()
-}
-
-pub(crate) fn read_resolv_auto() -> Vec<String> {
-    fs::read_to_string("/tmp/resolv.conf.d/resolv.conf.auto")
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("nameserver"))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
 }

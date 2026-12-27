@@ -8,8 +8,11 @@ pub(crate) mod model;
 mod preview;
 mod preview_adguard;
 mod preview_core;
+mod preview_openwrt;
 pub(crate) mod probe_driver;
+mod singbox_live;
 mod singbox_log;
+pub(crate) mod system_resolver;
 
 #[cfg(test)]
 mod tests;
@@ -39,7 +42,10 @@ use active_probe::{ActiveDnsInput, run_active_dns_trace};
 use live_capture::{LiveCaptureInput, run_live_capture};
 use model::{DnsEntryOption, DnsTraceReport, extract_target_domain, normalize_query_types};
 use preview::{PreviewContext, build_preview_report};
-use probe_driver::{load_active_core_json, read_resolv_auto};
+use system_resolver::{
+    discover_primary_system_nameserver, load_active_core_json, normalize_custom_endpoint,
+    read_resolv_auto,
+};
 
 pub(crate) fn router() -> Router<Arc<AppState>> {
     Router::new()
@@ -57,6 +63,8 @@ pub(crate) fn router() -> Router<Arc<AppState>> {
 struct PreviewInput {
     target: String,
     query_types: Vec<String>,
+    entry: String,
+    custom_dns: String,
     client_mac: Option<String>,
 }
 
@@ -169,17 +177,22 @@ async fn post_preview(
         &domain,
         is_ip,
         &input.query_types,
+        &input.entry,
+        &input.custom_dns,
         input.client_mac.as_deref(),
     )
     .await;
     Json(report).into_response()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn compute_preview(
     state: &AppState,
     domain: &str,
     is_ip: bool,
     raw_qtypes: &[String],
+    entry: &str,
+    custom_dns: &str,
     client_mac: Option<&str>,
 ) -> DnsTraceReport {
     let openwrt = state.manager.store().layout().openwrt;
@@ -218,6 +231,12 @@ pub(crate) async fn compute_preview(
     } else {
         String::new()
     };
+    let system_ns = if entry == "system" {
+        discover_primary_system_nameserver().await
+    } else {
+        None
+    };
+    let custom_ep = normalize_custom_endpoint(custom_dns);
     let core_cfg = load_active_core_json(state);
     let fe_handle = state.manager.dns_diagnostic_handle().await;
     let fe_clos = fe_handle
@@ -229,6 +248,9 @@ pub(crate) async fn compute_preview(
 
     let ctx = PreviewContext {
         openwrt,
+        entry,
+        custom_dns: &custom_ep,
+        system_nameserver: system_ns.as_deref(),
         capture: capture.as_ref(),
         dns_fallback,
         active_dns_port,

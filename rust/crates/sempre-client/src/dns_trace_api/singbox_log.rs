@@ -4,17 +4,17 @@ use sempre_core_control::Connection;
 use serde_json::Value;
 
 use super::{
-    model::{
-        DnsAnswerItem, DnsResponseInfo, DnsRuleHit, DnsTraceNode, DnsTransportInfo, Provenance,
-        is_fake_ip,
-    },
+    model::{DnsResponseInfo, DnsRuleHit, DnsTraceNode, DnsTransportInfo, Provenance},
     preview_core::describe_singbox_server,
+    singbox_live::{extract_ips_from_log_line, extract_singbox_ctx_id},
 };
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CorrelatedSingBoxDns {
     pub matched_lines: Vec<String>,
+    /// True only when a non-cached network exchange or response rejection occurred against a local/CN server.
     pub probed_local_upstream: bool,
+    pub local_server_endpoint: String,
     #[cfg_attr(not(test), allow(dead_code))]
     pub local_rejected_by_filter: bool,
     pub used_fake_ip: bool,
@@ -79,13 +79,16 @@ pub(crate) fn correlate_singbox_logs(
         }
     }
 
-    let summary = if flags.probed_local && flags.used_fake_ip {
+    let actually_probed_local = flags.probed_local
+        && !flags.cache_hit
+        && (flags.local_rejected || flags.exchanged_non_fake || !flags.used_fake_ip);
+    let summary = if actually_probed_local && flags.used_fake_ip {
         "已执行本地解析试探（未命中国内 IP）→ 最终分配 FakeIP"
     } else if flags.used_fake_ip {
         "命中远程/FakeIP 规则，直接分配 FakeIP"
     } else if flags.cache_hit {
         "命中 sing-box 内部 DNS 缓存直接返回"
-    } else if flags.probed_local {
+    } else if actually_probed_local {
         "通过本地/国内 DNS 上游完成解析"
     } else {
         "已关联 sing-box DNS 路由与上游交换日志"
@@ -110,7 +113,8 @@ pub(crate) fn correlate_singbox_logs(
 
     CorrelatedSingBoxDns {
         matched_lines,
-        probed_local_upstream: flags.probed_local,
+        probed_local_upstream: actually_probed_local,
+        local_server_endpoint: flags.local_server_endpoint,
         local_rejected_by_filter: flags.local_rejected,
         used_fake_ip: flags.used_fake_ip,
         node: Some(node),
@@ -121,7 +125,9 @@ pub(crate) fn correlate_singbox_logs(
 #[allow(clippy::struct_excessive_bools)]
 struct LogFlags {
     probed_local: bool,
+    local_server_endpoint: String,
     local_rejected: bool,
+    exchanged_non_fake: bool,
     used_fake_ip: bool,
     cache_hit: bool,
 }
@@ -285,6 +291,9 @@ fn build_rule_match_child(
     let is_local = !server_desc.is_empty() && is_domestic_or_local_server(&server_desc, lower);
     if is_local {
         flags.probed_local = true;
+        if flags.local_server_endpoint.is_empty() {
+            flags.local_server_endpoint.clone_from(&server_desc);
+        }
     }
     let is_fake =
         server_desc.to_ascii_lowercase().contains("fakeip") || lower.contains("route(fakeip");
@@ -358,9 +367,16 @@ fn build_exchange_child(
     let is_local = is_domestic_or_local_server(&server_desc, lower);
     if is_local {
         flags.probed_local = true;
+        flags.exchanged_non_fake = true;
+        if flags.local_server_endpoint.is_empty() {
+            flags.local_server_endpoint.clone_from(&server_desc);
+        }
     }
     let answers = extract_ips_from_log_line(line, fakeip_ranges);
     let has_fake = answers.iter().any(|a| a.is_fake_ip);
+    if !has_fake && !answers.is_empty() {
+        flags.exchanged_non_fake = true;
+    }
     if lower.contains("fakeip") || server_desc.to_ascii_lowercase().contains("fakeip") || has_fake {
         flags.used_fake_ip = true;
     }
@@ -405,14 +421,6 @@ fn build_exchange_child(
     }
 }
 
-fn extract_singbox_ctx_id(line: &str) -> Option<String> {
-    let start = line.find('[')?;
-    let rest = &line[start + 1..];
-    let end = rest.find([' ', ']'])?;
-    let token = &rest[..end];
-    (token.len() >= 4 && token.chars().all(|c| c.is_ascii_digit())).then(|| token.to_owned())
-}
-
 fn compact_dns_payload(line: &str) -> String {
     line.split_once("dns: ").map_or_else(
         || line.trim().to_owned(),
@@ -453,25 +461,6 @@ fn is_domestic_or_local_server(server_desc: &str, lower_line: &str) -> bool {
     ]
     .iter()
     .any(|kw| s.contains(kw) || lower_line.contains(kw))
-}
-
-fn extract_ips_from_log_line(line: &str, fakeip_ranges: &[IpNet]) -> Vec<DnsAnswerItem> {
-    let mut out = Vec::new();
-    for token in line
-        .split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '(' | ')' | ',' | ';' | '"'))
-    {
-        if let Ok(ip) = token.parse::<std::net::IpAddr>()
-            && !ip.is_loopback()
-        {
-            out.push(DnsAnswerItem {
-                record_type: if ip.is_ipv4() { "A" } else { "AAAA" }.into(),
-                value: ip.to_string(),
-                ttl: None,
-                is_fake_ip: is_fake_ip(ip, fakeip_ranges),
-            });
-        }
-    }
-    out
 }
 
 fn find_dns_egress_chain(server_desc: &str, connections: &[Connection]) -> Vec<String> {

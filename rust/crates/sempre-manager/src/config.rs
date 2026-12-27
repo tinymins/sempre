@@ -19,6 +19,14 @@ pub struct CurrentConfig {
     pub content: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct EffectiveConfig {
+    pub core: String,
+    pub hash: String,
+    pub content: String,
+    pub source: &'static str,
+}
+
 pub(crate) struct PreparedConfig {
     pub(crate) hash: String,
     path: PathBuf,
@@ -49,6 +57,40 @@ impl<R: VersionRunner> Manager<R> {
         Ok(CurrentConfig {
             hash: hash.clone(),
             content,
+        })
+    }
+
+    /// Reads the live runtime configuration (including platform/DNS/TUN adaptations) when
+    /// a core is running, falling back to the saved compiled configuration when stopped.
+    pub fn effective_runtime_config(&self) -> Result<EffectiveConfig, ManagerError> {
+        let document = self.store.read()?;
+        let selection = document
+            .selected
+            .as_ref()
+            .ok_or(ManagerError::NoSelectedCore)?;
+        if document.runtime.state == sempre_state::RuntimeState::Running
+            && let Some(path) = document.runtime.runtime_config.as_deref()
+            && let Ok(content) = fs::read_to_string(path)
+        {
+            let hash = document
+                .runtime
+                .runtime_config_hash
+                .clone()
+                .or_else(|| document.configs.get(&selection.core).cloned())
+                .unwrap_or_default();
+            return Ok(EffectiveConfig {
+                core: selection.core.clone(),
+                hash,
+                content,
+                source: "runtime_config",
+            });
+        }
+        let saved = self.current_config()?;
+        Ok(EffectiveConfig {
+            core: selection.core.clone(),
+            hash: saved.hash,
+            content: saved.content,
+            source: "saved_config",
         })
     }
 }

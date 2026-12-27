@@ -38,12 +38,25 @@ pub(crate) fn analyze_dns_findings(input: &FindingInputs<'_>) -> Vec<DnsTraceFin
             .and_then(|q| q.final_response.as_ref())
             .is_some_and(|resp| resp.answers.iter().any(|a| a.is_fake_ip));
         if !is_cn_or_local && corr.probed_local_upstream && (final_is_fake || corr.used_fake_ip) {
+            let target_note = if corr.local_server_endpoint.contains("127.0.0.1:53") {
+                format!(
+                    "sing-box 已向本机 `{}` 发起真实试探查询并收到非国内响应（若未命中 dnsmasq 本地缓存，则已由 dnsmasq 继续转发至 WAN 上游 DNS）",
+                    corr.local_server_endpoint
+                )
+            } else if !corr.local_server_endpoint.is_empty() {
+                format!(
+                    "sing-box 已向本地/国内上游 `{}` 发起真实试探查询",
+                    corr.local_server_endpoint
+                )
+            } else {
+                "sing-box 日志证实已向本地/国内 DNS 上游发起过试探查询".into()
+            };
             findings.push(DnsTraceFinding {
                 code: "cn_upstream_probed_for_foreign_domain",
                 severity: "warning",
                 title: "国外域名曾被发送至本地/国内 DNS 试探".into(),
                 detail: format!(
-                    "`{}` ({qtype}) 最终虽然返回了 FakeIP，但 sing-box 日志证实在此之前已向本地/国内 DNS 发起过明文或直连试探查询（随后因未命中 geoip-cn 而丢弃响应）。若需彻底避免国内 DNS 知晓访问域名，建议在 DNS 规则中让已知国外规则集优先直达 FakeIP/远程上游。",
+                    "`{}` ({qtype}) 最终虽然返回了 FakeIP，但在此之前{target_note}（随后因未命中 geoip-cn 而丢弃响应）。若需彻底避免国内 DNS 知晓访问域名，建议在 DNS 规则中让已知国外规则集优先直达 FakeIP/远程上游。",
                     input.domain
                 ),
                 evidence: corr.matched_lines.clone(),

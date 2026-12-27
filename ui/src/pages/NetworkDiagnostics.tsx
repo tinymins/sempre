@@ -339,6 +339,8 @@ export function NetworkDiagnostics() {
                 <DnsRulePreviewPanel
                   target={draft}
                   queryTypes={queryTypes}
+                  entry={effectiveEntry}
+                  customDns={customDns}
                   session={session}
                   zh={zh}
                   expanded={previewExpanded}

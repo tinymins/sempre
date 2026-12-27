@@ -9,6 +9,8 @@ import { DnsTraceTree } from './DnsTraceTree'
 export function DnsRulePreviewPanel({
   target,
   queryTypes,
+  entry,
+  customDns,
   session,
   zh,
   expanded,
@@ -16,6 +18,8 @@ export function DnsRulePreviewPanel({
 }: {
   target: string
   queryTypes: string[]
+  entry: string
+  customDns: string
   session: Session | null
   zh: boolean
   expanded: boolean
@@ -24,7 +28,8 @@ export function DnsRulePreviewPanel({
   const [state, setState] = useState<{ key: string; report?: DnsTraceReport; error?: string } | null>(null)
   const detailId = useId()
   const trimmed = target.trim()
-  const reqKey = `${trimmed}|${queryTypes.join(',')}`
+  const customTrimmed = entry === 'custom' ? customDns.trim() : ''
+  const reqKey = `${trimmed}|${queryTypes.join(',')}|${entry}|${customTrimmed}`
 
   useEffect(() => {
     if (!session || !trimmed) return
@@ -32,7 +37,12 @@ export function DnsRulePreviewPanel({
     const timer = window.setTimeout(() => {
       void api<DnsTraceReport>(session, '/network/diagnostics/dns/preview', {
         method: 'POST',
-        body: JSON.stringify({ target: trimmed, query_types: queryTypes }),
+        body: JSON.stringify({
+          target: trimmed,
+          query_types: queryTypes,
+          entry,
+          custom_dns: customTrimmed,
+        }),
         signal: controller.signal,
       })
         .then((report) => {
@@ -48,7 +58,7 @@ export function DnsRulePreviewPanel({
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [reqKey, trimmed, queryTypes, session])
+  }, [reqKey, trimmed, queryTypes, entry, customTrimmed, session])
 
   const current = state?.key === reqKey ? state : null
 

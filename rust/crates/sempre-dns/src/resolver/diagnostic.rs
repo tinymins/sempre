@@ -21,6 +21,7 @@ pub struct FrontendRuleStep {
     pub expression: String,
     pub matched: Option<bool>,
     pub action: String,
+    pub forwards_to_core: bool,
 }
 
 #[derive(Serialize)]
@@ -47,6 +48,7 @@ impl DnsDiagnosticHandle {
                 expression: format!("rewrite:{} ({qtype})", rewrite.id),
                 matched: Some(true),
                 action: format!("answer {} (TTL {}s)", rewrite.answer, rewrite.ttl),
+                forwards_to_core: false,
             });
             return out;
         }
@@ -55,6 +57,7 @@ impl DnsDiagnosticHandle {
             expression: format!("rewrite ({qtype})"),
             matched: Some(false),
             action: "continue".into(),
+            forwards_to_core: false,
         });
         let https_blocked =
             (state.config.reject_https || self.0.policy.reject_https()) && qtype == "HTTPS";
@@ -67,12 +70,17 @@ impl DnsDiagnosticHandle {
             } else {
                 "continue".into()
             },
+            forwards_to_core: false,
         });
         if https_blocked {
             return out;
         }
         for rule in &state.rule_sets {
             let matched = rule.matcher.matches(name);
+            let to_core = matched
+                && (matches!(rule.upstream.as_str(), "remote" | "")
+                    || (!state.config.remote_upstream.is_empty()
+                        && rule.upstream == state.config.remote_upstream));
             out.push(FrontendRuleStep {
                 kind: "rule_set",
                 expression: format!("rule-set:{}", rule.id),
@@ -82,17 +90,20 @@ impl DnsDiagnosticHandle {
                 } else {
                     "continue".into()
                 },
+                forwards_to_core: to_core,
             });
             if matched {
                 return out;
             }
         }
+        let has_core_remote = !state.config.remote_upstream.is_empty();
         if state.config.strategy == "rules-first" {
             out.push(FrontendRuleStep {
                 kind: "default",
                 expression: "strategy == rules-first".into(),
                 matched: Some(true),
                 action: format!("upstream -> {}", state.config.remote_upstream),
+                forwards_to_core: has_core_remote,
             });
         } else {
             let locals = if state.config.local_upstreams.is_empty() {
@@ -105,6 +116,7 @@ impl DnsDiagnosticHandle {
                 expression: format!("probe local ({locals}) -> check domestic CIDR"),
                 matched: None,
                 action: format!("fallback -> {}", state.config.remote_upstream),
+                forwards_to_core: has_core_remote,
             });
         }
         out

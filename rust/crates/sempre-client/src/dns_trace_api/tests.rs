@@ -12,7 +12,9 @@ use super::{
         extract_target_domain, normalize_query_types,
     },
     preview::{PreviewContext, build_preview_report},
+    singbox_live::extract_direct_singbox_queries,
     singbox_log::correlate_singbox_logs,
+    system_resolver::{parse_macos_scutil_primary_ns, parse_resolv_conf_primary_ns},
 };
 use crate::capture_api::adguard_auth::AdGuardQueryLogResult;
 
@@ -54,6 +56,9 @@ dns:
     let leases = "1700000000 aa:bb:cc:dd:ee:11 10.19.89.20 nas *\n";
     let ctx = PreviewContext {
         openwrt: true,
+        entry: "lan_chain",
+        custom_dns: "223.5.5.5:53",
+        system_nameserver: None,
         capture: Some(&cap),
         dns_fallback: false,
         active_dns_port: 5553,
@@ -106,6 +111,9 @@ fn openwrt_preview_evaluates_singbox_dns_rules_for_foreign_and_https_queries() {
     });
     let ctx = PreviewContext {
         openwrt: true,
+        entry: "lan_chain",
+        custom_dns: "223.5.5.5:53",
+        system_nameserver: None,
         capture: Some(&cap),
         dns_fallback: false,
         active_dns_port: 1053,
@@ -253,4 +261,114 @@ fn singbox_log_correlation_and_findings_detect_foreign_domain_sent_to_domestic_d
     let codes: Vec<&str> = findings.iter().map(|f| f.code).collect();
     assert!(codes.contains(&"cn_upstream_probed_for_foreign_domain"));
     assert!(codes.contains(&"adguard_layer_broken_while_core_healthy"));
+}
+
+#[test]
+fn system_nameserver_parsers_handle_macos_scutil_port_and_resolv_conf() {
+    let scutil = r"
+DNS configuration
+
+resolver #1
+  nameserver[0] : 127.0.0.1
+  port : 20554
+  flags    : Request A records
+
+DNS configuration (for scoped queries)
+
+resolver #1
+  nameserver[0] : 192.168.1.1
+";
+    assert_eq!(
+        parse_macos_scutil_primary_ns(scutil).as_deref(),
+        Some("127.0.0.1:20554")
+    );
+    assert_eq!(
+        parse_resolv_conf_primary_ns("# comment\nnameserver 127.0.0.1\n").as_deref(),
+        Some("127.0.0.1:53")
+    );
+}
+
+#[test]
+fn desktop_preview_stops_when_frontend_terminates_and_respects_selected_entry() {
+    let core_cfg = json!({
+        "dns": {
+            "servers": [{ "tag": "dns-fakeip", "type": "fakeip" }],
+            "rules": [],
+            "final": "dns-fakeip"
+        }
+    });
+    let terminate_fn = |_: &str, _: &str| {
+        vec![sempre_dns::FrontendRuleStep {
+            kind: "rule_set",
+            expression: "rule-set:cn".into(),
+            matched: Some(true),
+            action: "upstream -> local".into(),
+            forwards_to_core: false,
+        }]
+    };
+    let ctx_term = PreviewContext {
+        openwrt: false,
+        entry: "sempre_frontend",
+        custom_dns: "1.1.1.1:53",
+        system_nameserver: None,
+        capture: None,
+        dns_fallback: false,
+        active_dns_port: 0,
+        core_dns_port: 2053,
+        client_mac: None,
+        adguard_yaml: None,
+        dnsmasq_port: 0,
+        dnsmasq_servers: &[],
+        resolv_auto_servers: &[],
+        dhcp_leases: "",
+        etc_hosts: "",
+        core_config: Some(&core_cfg),
+        frontend_steps: Some(&terminate_fn),
+    };
+    let term_report = build_preview_report("baidu.com", false, &["A".into()], &ctx_term);
+    assert_eq!(term_report.queries[0].nodes.len(), 1);
+    assert_eq!(term_report.queries[0].nodes[0].component, "sempre_frontend");
+
+    let custom_ctx = PreviewContext {
+        entry: "custom",
+        ..ctx_term
+    };
+    let custom_report = build_preview_report("baidu.com", false, &["A".into()], &custom_ctx);
+    assert_eq!(custom_report.entry, "custom");
+    assert_eq!(custom_report.queries[0].nodes.len(), 1);
+    assert_eq!(custom_report.queries[0].nodes[0].component, "custom_dns");
+}
+
+#[test]
+fn cached_local_rule_does_not_false_trigger_cn_upstream_probe_and_direct_singbox_live_parses() {
+    let core_cfg = json!({
+        "dns": {
+            "servers": [{ "tag": "local", "address": "127.0.0.1:53" }]
+        }
+    });
+    let cached_logs = vec![
+        "+0800 2026-12-28 00:10:00 INFO [20481001 0ms] inbound/direct[dns-in]: inbound packet connection from 10.19.89.244:55112".into(),
+        "+0800 2026-12-28 00:10:00 DEBUG [20481001 0ms] dns: exchange www.google.com. IN A".into(),
+        "+0800 2026-12-28 00:10:00 DEBUG [20481001 0ms] dns: match[1] => route(local)".into(),
+        "+0800 2026-12-28 00:10:00 DEBUG [20481001 1ms] dns: cached www.google.com NOERROR 120".into(),
+        "+0800 2026-12-28 00:10:00 INFO [20481001 1ms] dns: exchanged www.google.com NOERROR 120".into(),
+        "+0800 2026-12-28 00:10:00 DEBUG [20481001 1ms] dns: exchanged A www.google.com. 120 IN A 198.18.0.88".into(),
+    ];
+    let corr = correlate_singbox_logs(
+        "www.google.com",
+        "A",
+        &cached_logs,
+        Some(&core_cfg),
+        &[],
+        &["198.18.0.0/15".parse().expect("cidr")],
+    );
+    assert!(!corr.probed_local_upstream);
+
+    let live_items =
+        extract_direct_singbox_queries(&cached_logs, &["198.18.0.0/15".parse().expect("cidr")]);
+    assert_eq!(live_items.len(), 1);
+    assert_eq!(live_items[0].client, "10.19.89.244");
+    assert_eq!(live_items[0].qname, "www.google.com");
+    assert_eq!(live_items[0].qtype, "A");
+    assert!(live_items[0].answers[0].is_fake_ip);
 }
