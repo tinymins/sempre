@@ -385,4 +385,21 @@ async fn front_dns_falls_back_to_core_dns_until_listener_arrives() {
         ),
         vec![("eth1".to_owned(), "10.0.0.2/24".to_owned())]
     );
+    let intercept_all = script(&Ruleset {
+        tproxy_port: 7893,
+        dns_port: 5553,
+        intercept_all_dns: true,
+        lan_interfaces: vec!["br-lan".into()],
+        ..Ruleset::default()
+    });
+    assert!(intercept_all.contains("meta l4proto { tcp, udp } th dport 53 counter return"));
+    assert!(intercept_all.contains(
+        "iifname @lan_devices meta l4proto { tcp, udp } th dport 53 counter redirect to :5553"
+    ));
+    assert!(super::probe::valid_dns_probe_response(&[
+        0x53, 0x45, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0
+    ]));
+    assert!(!super::probe::valid_dns_probe_response(&[
+        0x53, 0x45, 0x81, 0x82, 0, 1, 0, 0, 0, 0, 0, 0
+    ]));
 }

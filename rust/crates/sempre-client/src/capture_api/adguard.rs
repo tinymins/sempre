@@ -4,7 +4,7 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 use axum::{
     Json, Router,
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -16,9 +16,8 @@ use tokio::time::sleep;
 use super::{
     DHCP_CONFIG,
     adguard_runtime::{
-        INIT_SCRIPT, command_stdout, enable_uci_and_start, find_binary, is_adguard_running,
-        process_running, read_uci, run_cmd, run_init, validate_yaml_with_binary,
-        wait_for_adguard_dns, wait_for_process, write_adguard_yaml,
+        INIT_SCRIPT, apply_yaml_transaction, cached_binary_version, find_binary,
+        is_adguard_running, read_uci, run_cmd, run_init,
     },
     adguard_yaml::{
         DEFAULT_DNS_PORT, DEFAULT_WEB_PORT, SetupParams, build_or_update_yaml,
@@ -38,7 +37,7 @@ pub(super) fn router() -> Router<Arc<AppState>> {
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
-#[allow(clippy::struct_excessive_bools)] // Independent system service & auth state flags.
+#[allow(clippy::struct_excessive_bools)] // Independent system service state flags.
 pub(super) struct AdGuardSystemStatus {
     pub installed: bool,
     pub binary_path: Option<String>,
@@ -51,7 +50,6 @@ pub(super) struct AdGuardSystemStatus {
     pub web_port: Option<u16>,
     pub dns_port: Option<u16>,
     pub usernames: Vec<String>,
-    pub web_password_protected: bool,
 }
 
 #[derive(Deserialize)]
@@ -97,25 +95,14 @@ async fn get_adguard(State(state): State<Arc<AppState>>) -> Response {
 }
 
 pub(super) async fn system_status(state: &AppState) -> AdGuardSystemStatus {
-    let web_password_protected = state.web.read().is_ok_and(|cfg| cfg.password_protected());
     if !state.manager.store().layout().openwrt {
-        return AdGuardSystemStatus {
-            web_password_protected,
-            ..AdGuardSystemStatus::default()
-        };
+        return AdGuardSystemStatus::default();
     }
     let uci = read_uci();
     let binary = find_binary();
     let init_script = Path::new(INIT_SCRIPT).is_file();
     let version = match binary.as_deref() {
-        Some(bin) => command_stdout(bin, &["--version"]).await.map(|out| {
-            out.lines()
-                .next()
-                .unwrap_or("")
-                .trim_start_matches("AdGuard Home, version ")
-                .trim()
-                .to_owned()
-        }),
+        Some(bin) => cached_binary_version(bin).await,
         None => None,
     };
     let yaml_text = fs::read_to_string(&uci.config_file).ok();
@@ -142,7 +129,6 @@ pub(super) async fn system_status(state: &AppState) -> AdGuardSystemStatus {
         web_port: web_port.or(Some(DEFAULT_WEB_PORT)),
         dns_port,
         usernames,
-        web_password_protected,
     }
 }
 
@@ -193,34 +179,10 @@ async fn setup_adguard(
         Err(msg) => return api_error(StatusCode::BAD_REQUEST, "ADGUARD_SETUP_INVALID", msg),
     };
 
-    if let Err(msg) = validate_yaml_with_binary(&rendered).await {
-        return api_error(StatusCode::BAD_REQUEST, "ADGUARD_CONFIG_CHECK_FAILED", msg);
-    }
-
-    let _ = run_init("stop").await;
-    if let Err(msg) = write_adguard_yaml(&uci, &rendered).await {
-        return api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "ADGUARD_WRITE_FAILED",
-            msg,
-        );
-    }
-    if let Err(msg) = enable_uci_and_start(&uci, &rendered).await {
-        return api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "ADGUARD_START_FAILED",
-            msg,
-        );
-    }
-    if !wait_for_adguard_dns(input.dns_port).await {
-        return api_error(
-            StatusCode::BAD_GATEWAY,
-            "ADGUARD_DNS_PROBE_FAILED",
-            format!(
-                "AdGuard Home started, but UDP DNS on port {} did not respond in time; gateway capture was kept on sing-box",
-                input.dns_port
-            ),
-        );
+    if let Err((code, msg)) =
+        apply_yaml_transaction(&uci, &rendered, true, Some(input.dns_port)).await
+    {
+        return transaction_error(code, msg);
     }
 
     if let Ok(mut capture_settings) = state.manager.capture_settings() {
@@ -325,36 +287,15 @@ async fn reset_password(
         Ok(yaml) => yaml,
         Err(msg) => return api_error(StatusCode::BAD_REQUEST, "ADGUARD_YAML_ERROR", msg),
     };
-    if let Err(msg) = validate_yaml_with_binary(&updated).await {
-        return api_error(StatusCode::BAD_REQUEST, "ADGUARD_CONFIG_CHECK_FAILED", msg);
+    if let Err((code, msg)) = apply_yaml_transaction(&uci, &updated, false, None).await {
+        return transaction_error(code, msg);
     }
-    let was_running = process_running().await;
-    if was_running {
-        let _ = run_init("stop").await;
-    }
-    if let Err(msg) = write_adguard_yaml(&uci, &updated).await {
-        if was_running {
-            let _ = run_init("start").await;
-        }
-        return api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "ADGUARD_WRITE_FAILED",
-            msg,
-        );
-    }
-    if was_running && let Err(msg) = run_init("start").await {
-        return api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "ADGUARD_RESTART_FAILED",
-            msg,
-        );
-    }
-    sleep(Duration::from_millis(500)).await;
+    sleep(Duration::from_millis(400)).await;
     Json(system_status(&state).await).into_response()
 }
 
-async fn get_yaml(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Some(resp) = check_yaml_permission(&state, &headers) {
+async fn get_yaml(State(state): State<Arc<AppState>>) -> Response {
+    if let Some(resp) = check_openwrt_adguard(&state) {
         return resp;
     }
     let uci = read_uci();
@@ -369,10 +310,9 @@ async fn get_yaml(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
 
 async fn put_yaml(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(input): Json<YamlUpdateRequest>,
 ) -> Response {
-    if let Some(resp) = check_yaml_permission(&state, &headers) {
+    if let Some(resp) = check_openwrt_adguard(&state) {
         return resp;
     }
     if input.content.trim().is_empty() {
@@ -382,41 +322,25 @@ async fn put_yaml(
             "AdGuard Home YAML content cannot be empty",
         );
     }
-    if let Err(msg) = validate_yaml_with_binary(&input.content).await {
-        return api_error(StatusCode::BAD_REQUEST, "ADGUARD_CONFIG_CHECK_FAILED", msg);
-    }
     let uci = read_uci();
-    let previous = fs::read_to_string(&uci.config_file).ok();
-    let was_running = process_running().await;
-    if was_running {
-        let _ = run_init("stop").await;
-    }
-    if let Err(msg) = write_adguard_yaml(&uci, &input.content).await {
-        if was_running {
-            let _ = run_init("start").await;
-        }
-        return api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "ADGUARD_WRITE_FAILED",
-            msg,
-        );
-    }
-    if was_running {
-        let started = run_init("start").await.is_ok() && wait_for_process().await;
-        if !started {
-            let _ = run_init("stop").await;
-            if let Some(prev) = previous.as_deref() {
-                let _ = write_adguard_yaml(&uci, prev).await;
-                let _ = run_init("start").await;
-            }
-            return api_error(
-                StatusCode::BAD_GATEWAY,
-                "ADGUARD_YAML_ROLLED_BACK",
-                "AdGuard Home failed to start with the new YAML; rolled back to the previous configuration",
-            );
-        }
+    let dns_port = serde_yaml::from_str::<serde_json::Value>(&input.content)
+        .ok()
+        .and_then(|doc| doc["dns"]["port"].as_u64())
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0);
+    if let Err((code, msg)) = apply_yaml_transaction(&uci, &input.content, false, dns_port).await {
+        return transaction_error(code, msg);
     }
     Json(system_status(&state).await).into_response()
+}
+
+fn transaction_error(code: &'static str, msg: String) -> Response {
+    let status = match code {
+        "ADGUARD_UNSAFE_CONFIG_PATH" | "ADGUARD_CONFIG_CHECK_FAILED" => StatusCode::BAD_REQUEST,
+        "ADGUARD_YAML_ROLLED_BACK" | "ADGUARD_DNS_PROBE_FAILED" => StatusCode::BAD_GATEWAY,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    api_error(status, code, msg)
 }
 
 fn check_openwrt_adguard(state: &AppState) -> Option<Response> {
@@ -432,21 +356,6 @@ fn check_openwrt_adguard(state: &AppState) -> Option<Response> {
             StatusCode::NOT_FOUND,
             "ADGUARD_NOT_INSTALLED",
             "AdGuard Home package is not installed on this router",
-        ));
-    }
-    None
-}
-
-fn check_yaml_permission(state: &AppState, headers: &HeaderMap) -> Option<Response> {
-    if let Some(resp) = check_openwrt_adguard(state) {
-        return Some(resp);
-    }
-    let protected = state.web.read().is_ok_and(|cfg| cfg.password_protected());
-    if !protected && !state.has_daemon_token(headers) {
-        return Some(api_error(
-            StatusCode::FORBIDDEN,
-            "ADGUARD_YAML_REQUIRES_WEB_PASSWORD",
-            "Set a Sempre Web console password before viewing or editing raw AdGuard Home YAML",
         ));
     }
     None

@@ -112,11 +112,11 @@ fn is_ipv6_loopback(hex_addr: &str) -> bool {
     words[0] == 0 && words[1] == 0 && words[2] == 0 && words[3].to_ne_bytes() == [0, 0, 0, 1]
 }
 
-/// Sends a minimal `example.com` `A` query over UDP to verify the DNS server responds.
+/// Sends a minimal `localhost` `A` query over UDP and requires a `NOERROR` or `NXDOMAIN` reply.
 pub async fn probe_udp_dns(port: u16, wait: Duration) -> bool {
-    const QUERY: [u8; 29] = [
-        0x53, 0x45, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, b'e', b'x',
-        b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00, 0x00, 0x01, 0x00, 0x01,
+    const QUERY: [u8; 27] = [
+        0x53, 0x45, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, b'l', b'o',
+        b'c', b'a', b'l', b'h', b'o', b's', b't', 0x00, 0x00, 0x01, 0x00, 0x01,
     ];
     let Ok(socket) = UdpSocket::bind("127.0.0.1:0").await else {
         return false;
@@ -128,7 +128,15 @@ pub async fn probe_udp_dns(port: u16, wait: Duration) -> bool {
     let Ok(Ok((len, _))) = timeout(wait, socket.recv_from(&mut buf)).await else {
         return false;
     };
-    len >= 12 && buf[0] == 0x53 && buf[1] == 0x45 && (buf[2] & 0x80) != 0
+    valid_dns_probe_response(&buf[..len])
+}
+
+pub(super) fn valid_dns_probe_response(packet: &[u8]) -> bool {
+    if packet.len() < 12 {
+        return false;
+    }
+    let rcode = packet[3] & 0x0F;
+    packet[0] == 0x53 && packet[1] == 0x45 && (packet[2] & 0x80) != 0 && matches!(rcode, 0 | 3)
 }
 
 pub(super) async fn enrich_live_status(

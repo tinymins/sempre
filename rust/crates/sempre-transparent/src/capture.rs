@@ -187,7 +187,11 @@ pub(crate) fn script(rules: &Ruleset) -> String {
         "chain proxy {{ type filter hook prerouting priority -160; policy accept;"
     );
     out.push_str("meta nfproto != ipv4 return\n");
-    out.push_str("udp dport 53 counter return\n");
+    if rules.intercept_all_dns {
+        out.push_str("meta l4proto { tcp, udp } th dport 53 counter return\n");
+    } else {
+        out.push_str("udp dport 53 counter return\n");
+    }
     out.push_str("ip daddr @local_nets counter return\n");
     out.push_str("ip daddr @reserved counter return\n");
     out.push_str("ip daddr @cn_ip counter return\n");

@@ -101,7 +101,7 @@ async fn build_snapshot(state: &AppState) -> Result<Value, sempre_manager::Manag
         adguard_file
             .as_ref()
             .map(|(path, text)| (path.as_str(), text.as_str())),
-        |path| fs::read_to_string(path).ok(),
+        adguard_runtime::read_cached_text,
         |port| state.manager.capture_dns_listener_state(port),
     );
     let adguard_system = adguard::system_status(state).await;

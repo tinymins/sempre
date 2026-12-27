@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, FileCode2, KeyRound, Play, PowerOff, RotateCw, Sparkles, Square } from 'lucide-react'
-import { Alert, Checkbox, CodeEditor, InputNumber, Modal, Password, useToast } from '@acme/components'
+import { Alert, Checkbox, CodeEditor, InputNumber, Modal, Password, Select, useToast } from '@acme/components'
 import { Badge, Button, Card, Field, Input, Spinner } from '../../components/ui'
 import { api } from '../../lib/api'
 import { useI18n } from '../../lib/i18n'
@@ -111,10 +111,6 @@ export function OpenwrtAdGuardPanel({ snapshot, onSynced }: Props) {
   }
 
   const openYamlEditor = async () => {
-    if (!sys.web_password_protected) {
-      toast.error(zh ? '为保护 YAML 中的凭据哈希，请先在「系统管理」页面设置 Sempre 控制台登录密码。' : 'Set a Sempre Web console password on the Management page before viewing raw AdGuard Home YAML.')
-      return
-    }
     setYamlOpen(true)
     setYamlLoading(true)
     try {
@@ -286,7 +282,16 @@ export function OpenwrtAdGuardPanel({ snapshot, onSynced }: Props) {
               : 'Stops AdGuard Home safely, writes a verified bcrypt hash into adguardhome.yaml, and restarts the service.'}
           </p>
           <Field label={zh ? '管理员用户名' : 'Admin username'}>
-            <Input value={pwdUser} onChange={(e) => setPwdUser(e.target.value)} placeholder="admin" />
+            {sys.usernames.length > 0 ? (
+              <Select
+                className="w-full"
+                value={pwdUser || sys.usernames[0]}
+                options={sys.usernames.map((name) => ({ value: name, label: name }))}
+                onChange={(val) => setPwdUser(String(val ?? sys.usernames[0]))}
+              />
+            ) : (
+              <Input value={pwdUser} onChange={(e) => setPwdUser(e.target.value)} placeholder="admin" />
+            )}
           </Field>
           <Field label={zh ? '新密码（至少 6 位）' : 'New password (min 6 characters)'}>
             <Password value={pwdValue} onChange={(e) => setPwdValue(e.target.value)} placeholder="••••••••" />

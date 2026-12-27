@@ -117,25 +117,42 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
     }
 
     /// Reconciles `chain dns` when an optional front DNS (e.g. `AdGuard` Home) stops or recovers.
+    /// Socket state is checked every 5s with zero traffic; active UDP DNS queries run every 60s
+    /// (or immediately on listener transitions / while recovering from a failed probe).
     pub(super) async fn maintain_capture_dns(&self, plan: &RuntimePlan) {
         let Some(capture) = self.transparent.capture() else {
             return std::future::pending().await;
         };
+        let mut tick: u32 = 0;
+        let mut last_probe_ok: Option<bool> = None;
+        let mut last_ready = false;
         loop {
             sleep(Duration::from_secs(5)).await;
+            tick = tick.wrapping_add(1);
             let Ok(Some(intent)) = self.capture_intent(&plan.runtime_config) else {
+                last_probe_ok = None;
+                last_ready = false;
                 continue;
             };
-            let probe_ok = if intent.dns_port != intent.core_dns_port
-                && capture.dns_listening(intent.dns_port)
-            {
-                Some(
-                    sempre_transparent::probe_udp_dns(intent.dns_port, Duration::from_millis(1500))
+            let ready =
+                intent.dns_port != intent.core_dns_port && capture.dns_listening(intent.dns_port);
+            let probe_ok = if ready {
+                let due = !last_ready || last_probe_ok != Some(true) || tick.is_multiple_of(12);
+                if due {
+                    last_probe_ok = Some(
+                        sempre_transparent::probe_udp_dns(
+                            intent.dns_port,
+                            Duration::from_millis(1500),
+                        )
                         .await,
-                )
+                    );
+                }
+                last_probe_ok
             } else {
+                last_probe_ok = None;
                 None
             };
+            last_ready = ready;
             if !capture.front_dns_needs_sync_with_health(&intent, probe_ok) {
                 continue;
             }

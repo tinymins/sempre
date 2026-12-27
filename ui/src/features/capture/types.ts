@@ -86,7 +86,6 @@ export interface AdGuardSystemStatus {
   web_port: number | null
   dns_port: number | null
   usernames: string[]
-  web_password_protected: boolean
 }
 
 export interface CaptureSnapshot {

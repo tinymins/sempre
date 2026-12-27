@@ -64,13 +64,6 @@ impl AppState {
     pub(crate) fn attach_rebind(&mut self, rebind: RebindHandle) {
         self.rebind = Some(rebind);
     }
-
-    pub(crate) fn has_daemon_token(&self, headers: &HeaderMap) -> bool {
-        headers
-            .get(DAEMON_TOKEN_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|candidate| token_matches(candidate, &self.daemon_token))
-    }
 }
 
 pub(crate) fn router(state: Arc<AppState>) -> Router {

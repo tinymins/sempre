@@ -1,9 +1,27 @@
 //! Pure `AdGuard Home` YAML and `OpenWrt` UCI transformations, plus `bcrypt` password hashing.
+use std::path::Path;
+
 use serde_yaml::{Mapping, Value};
 
 pub(super) const DEFAULT_CONFIG_PATH: &str = "/etc/adguardhome/adguardhome.yaml";
 pub(super) const DEFAULT_DNS_PORT: u16 = 5553;
 pub(super) const DEFAULT_WEB_PORT: u16 = 3000;
+const FORBIDDEN_CONFIG_DIRS: [&str; 14] = [
+    "",
+    "/",
+    "/etc",
+    "/usr",
+    "/usr/bin",
+    "/usr/sbin",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/var",
+    "/tmp",
+    "/root",
+    "/proc",
+    "/sys",
+];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct AdGuardUci {
@@ -24,6 +42,26 @@ impl Default for AdGuardUci {
             jail_mounts: Vec::new(),
         }
     }
+}
+
+pub(super) fn validate_safe_config_path(config_file: &str) -> Result<(), String> {
+    let path = Path::new(config_file.trim());
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err(format!(
+            "AdGuard Home config path {config_file:?} must be an absolute file path"
+        ));
+    }
+    let parent = path
+        .parent()
+        .and_then(Path::to_str)
+        .map_or("", |dir| dir.trim_end_matches('/'));
+    let normalized = if parent.is_empty() { "/" } else { parent };
+    if FORBIDDEN_CONFIG_DIRS.contains(&normalized) {
+        return Err(format!(
+            "AdGuard Home config must reside in its own dedicated directory (for example {DEFAULT_CONFIG_PATH}), not directly in {normalized}"
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn parse_uci(text: &str) -> AdGuardUci {
@@ -112,15 +150,20 @@ pub(super) fn build_or_update_yaml(
     };
 
     let http = ensure_mapping(&mut root, "http");
-    if !http.contains_key(key("address")) {
-        http.insert(
-            key("address"),
-            Value::String(format!("0.0.0.0:{}", params.web_port)),
-        );
-    }
+    let host_part = http
+        .get(key("address"))
+        .and_then(Value::as_str)
+        .and_then(|addr| addr.rsplit_once(':').map(|(host, _)| host.trim()))
+        .filter(|host| !host.is_empty())
+        .unwrap_or("0.0.0.0")
+        .to_owned();
+    http.insert(
+        key("address"),
+        Value::String(format!("{host_part}:{}", params.web_port)),
+    );
 
     if let (Some(username), Some(hash)) = (params.admin_username, params.admin_password_hash) {
-        apply_user_hash(&mut root, username, hash);
+        upsert_setup_user(&mut root, username, hash);
     } else if !has_any_user(&root) {
         return Err(
             "AdGuard Home is not initialized yet; provide an admin username and password".into(),
@@ -172,6 +215,9 @@ pub(super) fn build_or_update_yaml(
         Value::Sequence(vec![Value::String(format!("127.0.0.1:{local_port}"))]),
     );
 
+    ensure_ignored_domain(&mut root, "querylog", "localhost");
+    ensure_ignored_domain(&mut root, "statistics", "localhost");
+
     if !root.contains_key(key("schema_version")) {
         root.insert(key("schema_version"), Value::Number(20.into()));
     }
@@ -195,7 +241,31 @@ pub(super) fn reset_password_in_yaml(
         .as_mapping()
         .cloned()
         .ok_or_else(|| "AdGuard Home YAML root must be a mapping".to_owned())?;
-    apply_user_hash(&mut root, username, password_hash);
+    let Some(users) = root
+        .get_mut(key("users"))
+        .and_then(Value::as_sequence_mut)
+        .filter(|list| !list.is_empty())
+    else {
+        return Err("AdGuard Home has no configured admin users; run One-Click Setup first".into());
+    };
+    let existing_names = users
+        .iter()
+        .filter_map(|item| item.get("name").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let Some(slot) = users.iter_mut().find(|item| {
+        item.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name == username)
+    }) else {
+        return Err(format!(
+            "AdGuard Home user {username:?} does not exist (configured users: {})",
+            existing_names.join(", ")
+        ));
+    };
+    if let Some(map) = slot.as_mapping_mut() {
+        map.insert(key("password"), Value::String(password_hash.to_owned()));
+    }
     serde_yaml::to_string(&Value::Mapping(root))
         .map_err(|error| format!("encode AdGuard Home YAML: {error}"))
 }
@@ -237,7 +307,7 @@ fn has_any_user(root: &Mapping) -> bool {
         .is_some_and(|users| !users.is_empty())
 }
 
-fn apply_user_hash(root: &mut Mapping, username: &str, password_hash: &str) {
+fn upsert_setup_user(root: &mut Mapping, username: &str, password_hash: &str) {
     let mut entry = Mapping::new();
     entry.insert(key("name"), Value::String(username.to_owned()));
     entry.insert(key("password"), Value::String(password_hash.to_owned()));
@@ -251,10 +321,27 @@ fn apply_user_hash(root: &mut Mapping, username: &str, password_hash: &str) {
             .is_some_and(|name| name == username)
     }) {
         *slot = Value::Mapping(entry);
-    } else if existing.len() == 1 {
-        existing[0] = Value::Mapping(entry);
-    } else {
+    } else if existing.is_empty() {
         existing.push(Value::Mapping(entry));
+    } else {
+        existing[0] = Value::Mapping(entry);
+    }
+}
+
+fn ensure_ignored_domain(root: &mut Mapping, section_name: &str, domain: &str) {
+    let section = ensure_mapping(root, section_name);
+    section.insert(key("ignored_enabled"), Value::Bool(true));
+    let k = key("ignored");
+    if !section.get(&k).is_some_and(Value::is_sequence) {
+        section.insert(k.clone(), Value::Sequence(Vec::new()));
+    }
+    if let Some(seq) = section.get_mut(&k).and_then(Value::as_sequence_mut)
+        && !seq.iter().any(|item| {
+            item.as_str()
+                .is_some_and(|d| d.eq_ignore_ascii_case(domain))
+        })
+    {
+        seq.push(Value::String(domain.to_owned()));
     }
 }
 
@@ -279,6 +366,9 @@ mod tests {
 
     #[test]
     fn adguard_yaml_setup_and_password_reset_preserve_existing_fields_and_verify_bcrypt() {
+        assert!(validate_safe_config_path("/etc/adguardhome/adguardhome.yaml").is_ok());
+        assert!(validate_safe_config_path("/etc/AdGuardHome.yaml").is_err());
+
         let uci = parse_uci(
             "config adguardhome 'config'\n\toption enabled '1'\n\toption config_file '/etc/adguardhome/adguardhome.yaml'\n\tlist jail_mount '/etc/domains-min.txt'\n",
         );
@@ -303,15 +393,31 @@ mod tests {
             },
         )
         .expect("initial yaml");
-        let (users, web_port) = extract_usernames_and_web_port(&created);
+        let re_synced = build_or_update_yaml(
+            Some(&created),
+            &SetupParams {
+                dns_port: 5553,
+                web_port: 3080,
+                core_dns_port: 1053,
+                dnsmasq_port: 53,
+                keep_upstream_file: false,
+                admin_username: None,
+                admin_password_hash: None,
+            },
+        )
+        .expect("resync web port");
+        let (users, web_port) = extract_usernames_and_web_port(&re_synced);
         assert_eq!(users, vec!["admin"]);
-        assert_eq!(web_port, Some(3000));
+        assert_eq!(web_port, Some(3080));
 
-        let with_filter = format!("{created}filters:\n  - enabled: true\n    id: 1\n");
+        let with_filter = format!("{re_synced}filters:\n  - enabled: true\n    id: 1\n");
         let new_hash = hash_bcrypt_password("NewPass789!").expect("new hash");
-        let updated = reset_password_in_yaml(&with_filter, "root", &new_hash).expect("reset");
+        assert!(reset_password_in_yaml(&with_filter, "unknown", &new_hash).is_err());
+        let updated = reset_password_in_yaml(&with_filter, "admin", &new_hash).expect("reset");
         let doc: Value = serde_yaml::from_str(&updated).expect("valid yaml");
-        assert_eq!(doc["users"][0]["name"].as_str(), Some("root"));
+        assert_eq!(doc["users"][0]["name"].as_str(), Some("admin"));
+        assert_eq!(doc["querylog"]["ignored_enabled"].as_bool(), Some(true));
+        assert_eq!(doc["statistics"]["ignored_enabled"].as_bool(), Some(true));
         assert!(
             bcrypt::verify(
                 "NewPass789!",
