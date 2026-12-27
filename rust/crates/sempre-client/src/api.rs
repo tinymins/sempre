@@ -31,6 +31,8 @@ pub(crate) struct AppState {
     pub(crate) rebind: Option<RebindHandle>,
     pub(crate) service_updates: Arc<crate::service_update_task::ServiceUpdateTasks>,
     pub(crate) ui_updates: Arc<crate::web_ui_api::UiUpdateTasks>,
+    pub(crate) takeover_verification:
+        std::sync::Mutex<Option<crate::network_topology_api::TakeoverVerificationRecord>>,
     ui_settings_lock: std::sync::Mutex<()>,
 }
 
@@ -60,6 +62,7 @@ impl AppState {
             rebind: None,
             service_updates,
             ui_updates: Arc::new(crate::web_ui_api::UiUpdateTasks::default()),
+            takeover_verification: std::sync::Mutex::new(None),
             ui_settings_lock: std::sync::Mutex::new(()),
         }
     }
@@ -92,6 +95,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(crate::network_diagnostics_api::router())
         .merge(crate::network_trace_api::router())
         .merge(crate::dns_trace_api::router())
+        .merge(crate::network_topology_api::router())
         .merge(crate::leak_detection_api::router())
         .merge(crate::node_test_api::router())
         .merge(crate::runtime_api::router())

@@ -71,6 +71,7 @@ export interface DnsEntryOption {
   label: string
   endpoint: string
   recommended: boolean
+  topology_node_id?: string
 }
 
 export interface DnsEntryComparisonRow {

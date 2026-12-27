@@ -84,6 +84,7 @@ pub(crate) async fn discover_entries(state: &AppState) -> Vec<DnsEntryOption> {
             label: "LAN 接管链路 (推荐)".into(),
             endpoint: format!("127.0.0.1:{active_port}"),
             recommended: true,
+            topology_node_id: "openwrt.capture",
         });
         if let Some((_, yaml)) = read_adguard_config()
             && let Ok(parsed) = serde_yaml::from_str::<Value>(&yaml)
@@ -97,6 +98,7 @@ pub(crate) async fn discover_entries(state: &AppState) -> Vec<DnsEntryOption> {
                 label: format!("AdGuard Home (:{adg_port})"),
                 endpoint: format!("127.0.0.1:{adg_port}"),
                 recommended: false,
+                topology_node_id: "adguard",
             });
         }
         out.push(DnsEntryOption {
@@ -104,6 +106,7 @@ pub(crate) async fn discover_entries(state: &AppState) -> Vec<DnsEntryOption> {
             label: format!("sing-box DNS (:{core_port})"),
             endpoint: format!("127.0.0.1:{core_port}"),
             recommended: false,
+            topology_node_id: "core.dns",
         });
         let dnsmasq_port =
             parse_dnsmasq_uci(&fs::read_to_string(DHCP_CONFIG).unwrap_or_default()).port;
@@ -113,6 +116,7 @@ pub(crate) async fn discover_entries(state: &AppState) -> Vec<DnsEntryOption> {
                 label: format!("dnsmasq (:{dnsmasq_port})"),
                 endpoint: format!("127.0.0.1:{dnsmasq_port}"),
                 recommended: false,
+                topology_node_id: "dnsmasq",
             });
         }
         out.push(DnsEntryOption {
@@ -120,6 +124,7 @@ pub(crate) async fn discover_entries(state: &AppState) -> Vec<DnsEntryOption> {
             label: "路由器本机系统 DNS".into(),
             endpoint: "/etc/resolv.conf".into(),
             recommended: false,
+            topology_node_id: "client.router",
         });
     } else {
         let has_fe = state.manager.dns_diagnostic_handle().await.is_some();
@@ -129,6 +134,7 @@ pub(crate) async fn discover_entries(state: &AppState) -> Vec<DnsEntryOption> {
                 label: "Sempre 前置 DNS (推荐)".into(),
                 endpoint: "internal-resolver".into(),
                 recommended: true,
+                topology_node_id: "sempre.frontend",
             });
         }
         if crate::runtime_control_api::client(state).is_ok() {
@@ -137,6 +143,7 @@ pub(crate) async fn discover_entries(state: &AppState) -> Vec<DnsEntryOption> {
                 label: "受管核心 DNS (Clash API)".into(),
                 endpoint: "core:/dns/query".into(),
                 recommended: !has_fe,
+                topology_node_id: "core.dns",
             });
         }
         out.push(DnsEntryOption {
@@ -144,6 +151,7 @@ pub(crate) async fn discover_entries(state: &AppState) -> Vec<DnsEntryOption> {
             label: "当前系统 DNS".into(),
             endpoint: "OS resolver".into(),
             recommended: false,
+            topology_node_id: "system.resolver",
         });
     }
     out.push(DnsEntryOption {
@@ -151,6 +159,7 @@ pub(crate) async fn discover_entries(state: &AppState) -> Vec<DnsEntryOption> {
         label: "自定义 DNS 服务器".into(),
         endpoint: "custom".into(),
         recommended: false,
+        topology_node_id: "upstream.direct",
     });
     out
 }

@@ -100,6 +100,7 @@ pub(crate) struct DnsEntryOption {
     pub label: String,
     pub endpoint: String,
     pub recommended: bool,
+    pub topology_node_id: &'static str,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

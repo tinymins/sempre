@@ -1,9 +1,9 @@
 //! `OpenWrt` gateway capture API: settings, live status, LAN devices, and ADG/`dnsmasq` checks.
 mod adguard;
 pub(crate) mod adguard_auth;
-mod adguard_runtime;
+pub(crate) mod adguard_runtime;
 mod adguard_yaml;
-mod topology;
+pub(crate) mod topology;
 
 use std::{fs, path::Path, sync::Arc};
 
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::api::{AppState, api_error};
 use topology::{inspect_dns_topology, parse_lan_devices};
 
-pub(super) const DHCP_CONFIG: &str = "/etc/config/dhcp";
+pub(crate) const DHCP_CONFIG: &str = "/etc/config/dhcp";
 pub(super) const ADGUARD_UCI: &str = "/etc/config/adguardhome";
 const DHCP_LEASES: &str = "/tmp/dhcp.leases";
 const PROC_ARP: &str = "/proc/net/arp";

@@ -22,6 +22,7 @@ mod listener;
 mod local_api;
 mod network_api;
 mod network_diagnostics_api;
+mod network_topology_api;
 mod network_trace_api;
 mod node_diagnostic;
 mod node_test_api;

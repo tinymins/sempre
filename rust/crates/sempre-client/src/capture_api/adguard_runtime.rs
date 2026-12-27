@@ -39,7 +39,7 @@ fn text_cache() -> &'static Mutex<HashMap<String, FileCacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(super) fn read_cached_text(path: &str) -> Option<String> {
+pub(crate) fn read_cached_text(path: &str) -> Option<String> {
     let meta = fs::metadata(path).ok()?;
     let mtime = meta.modified().ok();
     let len = meta.len();
