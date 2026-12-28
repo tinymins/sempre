@@ -362,3 +362,21 @@ fn modern_local(tag: &str, server: &str, shared: &SharedDns) -> Value {
     }
     result
 }
+
+fn legacy_local(server: &str, local_system: bool, shared: &SharedDns) -> String {
+    if local_system {
+        return server.to_owned();
+    }
+    let host = if server.contains(':') && !server.starts_with('[') {
+        format!("[{server}]")
+    } else {
+        server.to_owned()
+    };
+    if shared.local_transport == "tls" {
+        format!("tls://{host}:{}", shared.local_port)
+    } else if shared.local_port != 53 {
+        format!("udp://{host}:{}", shared.local_port)
+    } else {
+        server.to_owned()
+    }
+}

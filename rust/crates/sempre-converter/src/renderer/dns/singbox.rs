@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{Profile, Proxy, Target};
 
-use super::{SharedDns, managed_frontend, modern_local};
+use super::{SharedDns, legacy_local, managed_frontend, modern_local};
 
 const FRONTEND_DNS_INBOUND: &str = "sempre-dns-core-in";
 
@@ -101,11 +101,7 @@ fn legacy_dns(
     bootstrap_domains: &[String],
 ) -> Value {
     let (local_server, local_system) = shared.local_server();
-    let local_address = if shared.local_transport == "tls" {
-        format!("tls://{local_server}:{}", shared.local_port)
-    } else {
-        local_server.to_owned()
-    };
+    let local_address = legacy_local(local_server, local_system, shared);
     let mut servers = vec![json!({ "tag": "local", "address": local_address })];
     if fakeip {
         servers.push(json!({ "tag": "fakeip", "address": "fakeip", "strategy": "ipv4_only" }));

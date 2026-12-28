@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use crate::Target;
 
-use super::{SharedDns, modern_local};
+use super::{SharedDns, legacy_local, modern_local};
 
 const PRIVATE_CIDRS: [&str; 5] = [
     "0.0.0.0/8",
@@ -16,15 +16,7 @@ pub(super) fn render(target: &Target, shared: &SharedDns, source: &Value) -> Val
     let modern = target.version != "11";
     let response_matching = target.version == "14";
     let (local_dns, local_system) = shared.local_server();
-    let legacy_local = if local_system {
-        local_dns.to_owned()
-    } else if shared.local_transport == "tls" {
-        format!("tls://{local_dns}:{}", shared.local_port)
-    } else if shared.local_port != 53 {
-        format!("udp://{local_dns}:{}", shared.local_port)
-    } else {
-        local_dns.to_owned()
-    };
+    let legacy_local = legacy_local(local_dns, local_system, shared);
     let mut servers = vec![if modern {
         modern_local("local", local_dns, shared)
     } else {
