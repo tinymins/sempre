@@ -48,8 +48,9 @@ impl Default for AdGuardUci {
 }
 
 pub(super) fn validate_safe_config_path(config_file: &str) -> Result<(), String> {
-    let path = Path::new(config_file.trim());
-    if !path.is_absolute() || path.file_name().is_none() {
+    let trimmed = config_file.trim();
+    let path = Path::new(trimmed);
+    if !trimmed.starts_with('/') || path.file_name().is_none() {
         return Err(format!(
             "AdGuard Home config path {config_file:?} must be an absolute file path"
         ));
