@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Select, Table, type TableColumn } from '@acme/components'
-import { Database, Trash2 } from 'lucide-react'
+import { Select, Table, useToast, type TableColumn } from '@acme/components'
+import { Database, Save, Trash2 } from 'lucide-react'
 import { useI18n } from '../lib/i18n'
 import { directLabel } from '../lib/directLabel'
 import { useRuntimeEvents } from '../lib/useRuntimeEvents'
@@ -14,12 +14,14 @@ import { compareText } from '../lib/sort'
 import { Badge, Button, Card, EmptyState, Field, PageTitle, Spinner } from '../components/ui'
 import { RuntimeChart, type ChartPoint } from '../components/RuntimeChart'
 import { TrafficRangePicker, trafficHistoryPath, type TrafficRange } from '../components/TrafficRangePicker'
+import { TrafficCoverageBanner } from '../features/traffic/TrafficCoverageBanner'
 
 const UNLIMITED = 'unlimited'
 const DEFAULT_SETTINGS: TrafficSettings = { window_hours: 24, retention_hours: 24 * 30, reset_day: null, retention_months: 12, max_bytes: 32 * 1024 * 1024 }
 
 export function Traffic() {
   const { t, locale } = useI18n()
+  const toast = useToast()
   const { session } = useSession()
   const queryClient = useQueryClient()
   const [points, setPoints] = useState<ChartPoint[]>([])
@@ -41,6 +43,19 @@ export function Traffic() {
   const clear = useMutation({
     mutationFn: () => api<void>(session!, '/runtime/traffic/history', { method: 'DELETE' }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['runtime', 'traffic-history'] }),
+  })
+  const flushNow = useMutation({
+    mutationFn: () => api<{ flushed?: boolean }>(session!, '/storage/flush', { method: 'POST' }),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['runtime', 'traffic-history'] })
+      queryClient.invalidateQueries({ queryKey: ['storage'] })
+      toast.success(
+        res?.flushed
+          ? locale === 'zh-CN' ? '统计数据已保存至存储目录' : 'Statistics saved to storage'
+          : locale === 'zh-CN' ? '无新增数据，跳过写盘' : 'No new data; skipped disk write',
+      )
+    },
+    onError: (err) => toast.error(err.message),
   })
   const onEvent = useCallback((event: RuntimeEvent) => {
     if (event.topic !== 'traffic' || !event.data) return
@@ -100,18 +115,30 @@ export function Traffic() {
         <div className="grid size-9 place-items-center rounded-md bg-amber-500/10 text-amber-600"><Database size={18} /></div>
         <h2 className="mt-4 text-sm font-semibold">{t('trafficStorage')}</h2>
         <p className="mt-2 text-sm leading-6 text-[var(--muted)]">{t('trafficStorageDetail')}</p>
-        <p className="mt-2 text-xs tabular-nums text-[var(--muted)]">{formatBytes(history.data?.storage_bytes ?? 0)} / {settings.max_bytes === null ? t('unlimited') : formatBytes(settings.max_bytes)}</p>
+        <p className="mt-2 text-xs tabular-nums text-[var(--muted)]">
+          {history.data?.persistence
+            ? `${locale === 'zh-CN' ? '内存' : 'RAM'} ${formatBytes(history.data.persistence.ram_bytes)} / ${formatBytes(history.data.persistence.ram_max_bytes)} · ${locale === 'zh-CN' ? '磁盘' : 'Disk'} ${formatBytes(history.data.persistence.disk_bytes)} / ${history.data.persistence.disk_max_bytes === null ? t('unlimited') : formatBytes(history.data.persistence.disk_max_bytes)}`
+            : `${formatBytes(history.data?.storage_bytes ?? 0)} / ${settings.max_bytes === null ? t('unlimited') : formatBytes(settings.max_bytes)}`}
+        </p>
         <p className="mt-1 text-xs text-[var(--muted)]">{t('trafficStorageSafety')}</p>
         <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
           <Field label={t('rotationPolicy')}><Select value={settings.reset_day === null ? 'rolling' : 'monthly'} options={rotationOptions} disabled={updateSettings.isPending} onChange={(value) => updateSettings.mutate({ ...settings, reset_day: value === 'monthly' ? 1 : null })} /></Field>
           {settings.reset_day === null
             ? <><Field label={t('rollingWindowLength')}><Select value={settings.window_hours} options={windowOptions} disabled={updateSettings.isPending} onChange={(value) => updateSettings.mutate({ ...settings, window_hours: Number(value) })} /></Field><Field label={t('retention')}><Select value={settings.retention_hours ?? UNLIMITED} options={retentionOptions} disabled={updateSettings.isPending} onChange={(value) => updateSettings.mutate({ ...settings, retention_hours: value === UNLIMITED ? null : Number(value) })} /></Field></>
             : <><Field label={t('monthlyResetDay')}><Select value={settings.reset_day} options={resetDayOptions} disabled={updateSettings.isPending} onChange={(value) => updateSettings.mutate({ ...settings, reset_day: Number(value) })} /></Field><Field label={t('maximumRetentionMonths')}><Select value={settings.retention_months ?? UNLIMITED} options={retentionMonthOptions} disabled={updateSettings.isPending} onChange={(value) => updateSettings.mutate({ ...settings, retention_months: value === UNLIMITED ? null : Number(value) })} /></Field></>}
-          <Field label={t('maximumStorage')}><Select value={settings.max_bytes ?? UNLIMITED} options={storageOptions} disabled={updateSettings.isPending} onChange={(value) => updateSettings.mutate({ ...settings, max_bytes: value === UNLIMITED ? null : Number(value) })} /></Field>
+          {history.data?.persistence ? null : <Field label={t('maximumStorage')}><Select value={settings.max_bytes ?? UNLIMITED} options={storageOptions} disabled={updateSettings.isPending} onChange={(value) => updateSettings.mutate({ ...settings, max_bytes: value === UNLIMITED ? null : Number(value) })} /></Field>}
         </div>
-        <Button className="mt-4" variant="danger" size="small" disabled={clear.isPending} onClick={() => clear.mutate()}><Trash2 size={14} />{t('clear')}</Button>
+        <div className="mt-4 flex flex-wrap gap-2">
+          {history.data?.persistence ? (
+            <Button size="small" disabled={flushNow.isPending} onClick={() => flushNow.mutate()}>
+              <Save size={14} />{locale === 'zh-CN' ? '立即保存' : 'Save now'}
+            </Button>
+          ) : null}
+          <Button variant="danger" size="small" disabled={clear.isPending} onClick={() => clear.mutate()}><Trash2 size={14} />{t('clear')}</Button>
+        </div>
       </Card>
     </div>
+    <TrafficCoverageBanner persistence={history.data?.persistence} isEmptyTotals={!history.isLoading && !(history.data?.totals.length)} />
     <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] pb-2"><div className="flex min-w-0 flex-1 gap-1 overflow-x-auto">{dimensions.map((item) => <button key={item.value} className={`h-8 shrink-0 rounded-md px-3 text-sm ${dimension === item.value ? 'bg-emerald-500/10 font-medium text-emerald-700 dark:text-emerald-400' : 'text-[var(--muted)] hover:bg-[var(--surface-hover)]'}`} onClick={() => setDimension(item.value)}>{item.label}</button>)}</div><TrafficRangePicker range={range} onChange={setRange} /></div>
     {history.isLoading ? <div className="grid min-h-52 place-items-center"><Spinner /></div> : history.data?.totals.length ? <Table rowKey="label" pagination={false} columns={totalColumns} dataSource={history.data.totals.slice(0, 100)} scroll={{ x: 680 }} /> : <EmptyState title={t('noData')} detail={t('noDataDetail')} />}
   </div>

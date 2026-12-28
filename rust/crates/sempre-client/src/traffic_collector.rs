@@ -2,6 +2,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use chrono::Utc;
 use sempre_core_control::{Connection, ConnectionSnapshot};
+use sempre_state::Layout;
 use tokio::sync::watch;
 use tracing::warn;
 
@@ -100,21 +101,97 @@ fn value_or_unknown(value: &str) -> String {
 
 const RETRY_MIN: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
+const RAM_MAINTAIN_INTERVAL: Duration = Duration::from_mins(1);
+const SHUTDOWN_DISK_SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(crate) async fn run(
-    store: Arc<TrafficStore>,
-    control_path: PathBuf,
-    history_path: PathBuf,
-    storage_ceiling: Option<u64>,
-    shutdown: watch::Receiver<bool>,
-) {
-    // A shutdown during import must still wait for the buffered samples to be merged.
+pub(crate) async fn run(store: Arc<TrafficStore>, layout: Layout, shutdown: watch::Receiver<bool>) {
+    if layout.openwrt {
+        run_openwrt(store, layout, shutdown).await;
+    } else {
+        tokio::join!(
+            store.initialize(layout.traffic_history, None),
+            collect(&store, layout.core_control, shutdown, true),
+        );
+        if let Err(error) = store.blocking(TrafficStore::flush).await {
+            warn!(%error, "failed to flush traffic history during shutdown");
+        }
+    }
+}
+
+async fn run_openwrt(store: Arc<TrafficStore>, layout: Layout, shutdown: watch::Receiver<bool>) {
+    store.initialize_openwrt(layout.clone()).await;
     tokio::join!(
-        store.initialize(history_path, storage_ceiling),
-        collect(&store, control_path, shutdown),
+        collect(&store, layout.core_control, shutdown.clone(), false),
+        maintain_ram_task(&store, shutdown.clone()),
+        persist_disk_task(&store, shutdown),
     );
     if let Err(error) = store.blocking(TrafficStore::flush).await {
-        warn!(%error, "failed to flush traffic history during shutdown");
+        warn!(%error, "failed to flush OpenWrt RAM traffic segments during shutdown");
+    }
+    if store.save_stats_on_shutdown() {
+        match tokio::time::timeout(SHUTDOWN_DISK_SYNC_TIMEOUT, store.sync_ram_to_disk()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => warn!(%error, "failed to persist traffic history on shutdown"),
+            Err(_) => warn!("timed out persisting traffic history on shutdown"),
+        }
+    }
+}
+
+async fn maintain_ram_task(store: &Arc<TrafficStore>, mut shutdown: watch::Receiver<bool>) {
+    let mut ticker = tokio::time::interval(RAM_MAINTAIN_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker.tick().await;
+    loop {
+        tokio::select! {
+            result = shutdown.changed() => {
+                if result.is_err() || *shutdown.borrow() {
+                    return;
+                }
+            }
+            _ = ticker.tick() => {
+                if let Err(error) = store
+                    .blocking(|s| s.maintain_ram_now(Utc::now().timestamp_millis()))
+                    .await
+                {
+                    warn!(%error, "failed to maintain OpenWrt RAM traffic segments");
+                }
+            }
+        }
+    }
+}
+
+async fn persist_disk_task(store: &Arc<TrafficStore>, mut shutdown: watch::Receiver<bool>) {
+    loop {
+        if *shutdown.borrow() {
+            return;
+        }
+        match store.disk_save_interval() {
+            Some(interval) => {
+                tokio::select! {
+                    result = shutdown.changed() => {
+                        if result.is_err() || *shutdown.borrow() {
+                            return;
+                        }
+                    }
+                    () = store.wait_schedule_change() => {}
+                    () = tokio::time::sleep(interval) => {
+                        if let Err(error) = store.sync_ram_to_disk().await {
+                            warn!(%error, "periodic OpenWrt traffic persistence skipped");
+                        }
+                    }
+                }
+            }
+            None => {
+                tokio::select! {
+                    result = shutdown.changed() => {
+                        if result.is_err() || *shutdown.borrow() {
+                            return;
+                        }
+                    }
+                    () = store.wait_schedule_change() => {}
+                }
+            }
+        }
     }
 }
 
@@ -122,6 +199,7 @@ async fn collect(
     store: &Arc<TrafficStore>,
     control_path: PathBuf,
     mut shutdown: watch::Receiver<bool>,
+    inline_maintain: bool,
 ) {
     let mut accumulator = Accumulator::default();
     let mut flush = tokio::time::interval(Duration::from_secs(5));
@@ -129,7 +207,7 @@ async fn collect(
     flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let Ok(client) = sempre_core_control::Client::from_file(&control_path) else {
-            if retry_or_shutdown(store, &mut shutdown, &mut retry).await {
+            if retry_or_shutdown(store, &mut shutdown, &mut retry, inline_maintain).await {
                 return;
             }
             continue;
@@ -144,7 +222,7 @@ async fn collect(
             }
         };
         let Ok(mut stream) = connection else {
-            if retry_or_shutdown(store, &mut shutdown, &mut retry).await {
+            if retry_or_shutdown(store, &mut shutdown, &mut retry, inline_maintain).await {
                 return;
             }
             continue;
@@ -167,33 +245,34 @@ async fn collect(
                     }
                     Err(_) => break,
                 },
-                _ = flush.tick() => maintain_store(store).await,
+                _ = flush.tick(), if inline_maintain => maintain_store(store).await,
             }
         }
-        if retry_or_shutdown(store, &mut shutdown, &mut retry).await {
+        if retry_or_shutdown(store, &mut shutdown, &mut retry, inline_maintain).await {
             return;
         }
     }
 }
 
-/// A stopped core stays stopped for a while, so reconnect attempts back off.
 async fn retry_or_shutdown(
     store: &Arc<TrafficStore>,
     shutdown: &mut watch::Receiver<bool>,
     retry: &mut Duration,
+    inline_maintain: bool,
 ) -> bool {
     let delay = *retry;
     *retry = (delay * 2).min(RETRY_MAX);
     tokio::select! {
         result = shutdown.changed() => result.is_err() || *shutdown.borrow(),
         () = tokio::time::sleep(delay) => {
-            maintain_store(store).await;
+            if inline_maintain {
+                maintain_store(store).await;
+            }
             false
         },
     }
 }
 
-/// Encoding and writing the history must not stall the runtime's worker threads.
 async fn maintain_store(store: &Arc<TrafficStore>) {
     if let Err(error) = store
         .blocking(|store| store.maintain(Utc::now().timestamp_millis()))

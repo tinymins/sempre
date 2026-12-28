@@ -1,7 +1,7 @@
 import { useOpenwrt } from '../lib/platform'
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Archive, Download, KeyRound, MonitorCog, Package, RefreshCw, Router, ServerCog, Upload } from 'lucide-react'
+import { Archive, Download, HardDrive, KeyRound, MonitorCog, Package, RefreshCw, Router, ServerCog, Upload } from 'lucide-react'
 import { Select, Tabs, useToast } from '@acme/components'
 import { api, downloadBundle, uploadUI } from '../lib/api'
 import { compactHash } from '../lib/format'
@@ -16,18 +16,22 @@ import { ServiceActionsPanel, ServicePanel } from '../features/service/ServicePa
 import { ServerNamePanel } from '../features/service/ServerNamePanel'
 import { WebListenSettings } from '../features/service/WebListenSettings'
 import type { WebSettings } from '../features/service/webListen'
+import { StorageSettingsPanel } from '../features/storage/StorageSettingsPanel'
 
-type Tab = 'core' | 'maintenance' | 'console'
+type Tab = 'core' | 'storage' | 'maintenance' | 'console'
 
 export function Management() {
   const { t } = useI18n()
   const [tab, setTab] = useState<Tab>('core')
   const openwrt = useOpenwrt()
   const tabs: Array<{ value: Tab; label: string; icon: typeof Package }> = [
-    { value: 'core', label: t('coreTab'), icon: Package }, { value: 'maintenance', label: t('backupAndUpdateTab'), icon: Archive }, { value: 'console', label: t('consoleTab'), icon: MonitorCog },
+    { value: 'core', label: t('coreTab'), icon: Package },
+    ...(openwrt ? [{ value: 'storage' as const, label: t('dataStorageTab'), icon: HardDrive }] : []),
+    { value: 'maintenance', label: t('backupAndUpdateTab'), icon: Archive },
+    { value: 'console', label: t('consoleTab'), icon: MonitorCog },
   ]
   if (openwrt === undefined) return <div className="grid min-h-64 place-items-center"><Spinner /></div>
-  return <div className="space-y-5"><PageTitle title={t('management')} /><Tabs activeKey={tab} onChange={(key) => setTab(key as Tab)} items={tabs.map(({ value, label, icon: Icon }) => ({ key: value, label, icon: <Icon size={16} /> }))} />{tab === 'core' ? <div className="space-y-5">{openwrt ? null : <AutoConfigureCard />}<CorePanel /></div> : tab === 'maintenance' ? <BackupAndUpdatePanel /> : <ConsolePanel />}</div>
+  return <div className="space-y-5"><PageTitle title={t('management')} /><Tabs activeKey={tab} onChange={(key) => setTab(key as Tab)} items={tabs.map(({ value, label, icon: Icon }) => ({ key: value, label, icon: <Icon size={16} /> }))} />{tab === 'core' ? <div className="space-y-5">{openwrt ? null : <AutoConfigureCard />}<CorePanel /></div> : tab === 'storage' ? <StorageSettingsPanel /> : tab === 'maintenance' ? <BackupAndUpdatePanel /> : <ConsolePanel />}</div>
 }
 
 function ServiceRolePanel() {

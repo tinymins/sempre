@@ -14,7 +14,7 @@ const MAX_RETENTION_MONTHS: u16 = 120;
 pub(crate) const MIN_MAX_BYTES: u64 = 1024 * 1024;
 const MAX_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct TrafficSettings {
     pub window_hours: u32,
     #[serde(deserialize_with = "required_option")]

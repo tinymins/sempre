@@ -5,31 +5,29 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum::{
-    Json, Router,
-    extract::{Query, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-    routing::get,
-};
 use chrono::Utc;
-
+use sempre_state::{Layout, MountGuardError, write_atomic};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::sync::Notify;
 
-use crate::{
-    api,
-    api::AppState,
-    traffic_rotation::{self, RotationError, TrafficSettings},
-};
+use crate::traffic_rotation::{self, RotationError, TrafficSettings};
 
-mod segments;
+pub(crate) mod cursor;
+mod disk_sync;
+mod http;
+mod legacy;
+mod persistence_view;
+pub(crate) mod segments;
 mod startup;
+
+pub(crate) use http::router;
+pub(crate) use persistence_view::TrafficPersistenceView;
+use persistence_view::{OpenwrtRuntime, build_persistence_view};
 use segments::Segments;
 use startup::StoreState;
-const SETTINGS_FILE: &str = "settings.json";
-mod legacy;
 
+const SETTINGS_FILE: &str = "settings.json";
 const BUCKET_MILLIS: i64 = 60_000;
 const PERSIST_INTERVAL: Duration = Duration::from_mins(1);
 
@@ -59,7 +57,10 @@ pub(crate) enum TrafficError {
     Migration(#[from] sempre_state::MigrationError),
     #[error(transparent)]
     Rotation(#[from] RotationError),
+    #[error(transparent)]
+    MountGuard(#[from] MountGuardError),
 }
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialOrd, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum TrafficDimension {
@@ -91,19 +92,24 @@ impl Totals {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-pub(super) struct Row(i64, TrafficDimension, String, i64, i64);
+pub(crate) struct Row(
+    pub(crate) i64,
+    pub(crate) TrafficDimension,
+    pub(crate) String,
+    pub(crate) i64,
+    pub(crate) i64,
+);
 
-struct Inner {
+pub(super) struct Inner {
     segments: Segments,
     ceiling: Option<u64>,
     settings: TrafficSettings,
     settings_len: u64,
     pending: HashMap<RecordKey, Totals>,
     last_persist: Instant,
+    openwrt: Option<OpenwrtRuntime>,
 }
 
-// Rename is the logical commit. Callers update their in-memory view before
-// syncing the directory so an error after rename never replays committed data.
 fn replace_metadata(root: &Path, name: &str, bytes: &[u8]) -> Result<(), TrafficError> {
     use std::io::Write;
     let mut temporary = tempfile::Builder::new()
@@ -125,20 +131,24 @@ fn write_settings(root: &Path, settings: &TrafficSettings) -> Result<(), Traffic
 
 pub(crate) struct TrafficStore {
     state: Mutex<StoreState>,
+    disk_lock: tokio::sync::Mutex<()>,
+    schedule_notify: Notify,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TrafficTotal {
-    label: String,
-    download: i64,
-    upload: i64,
+    pub(crate) label: String,
+    pub(crate) download: i64,
+    pub(crate) upload: i64,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TrafficHistory {
-    settings: TrafficSettings,
-    storage_bytes: usize,
-    totals: Vec<TrafficTotal>,
+    pub(crate) settings: TrafficSettings,
+    pub(crate) storage_bytes: usize,
+    pub(crate) totals: Vec<TrafficTotal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) persistence: Option<TrafficPersistenceView>,
 }
 
 #[cfg(test)]
@@ -154,7 +164,22 @@ impl TrafficStore {
         let inner = Inner::open(path.as_ref(), storage_ceiling)?;
         Ok(Self {
             state: Mutex::new(StoreState::Ready(Box::new(inner))),
+            disk_lock: tokio::sync::Mutex::new(()),
+            schedule_notify: Notify::new(),
         })
+    }
+
+    pub(crate) fn open_openwrt(layout: Layout) -> Result<Arc<Self>, TrafficError> {
+        let inner = Inner::open_openwrt(layout)?;
+        Ok(Arc::new(Self {
+            state: Mutex::new(StoreState::Ready(Box::new(inner))),
+            disk_lock: tokio::sync::Mutex::new(()),
+            schedule_notify: Notify::new(),
+        }))
+    }
+
+    pub(crate) async fn lock_disk_for_test(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.disk_lock.lock().await
     }
 }
 
@@ -180,6 +205,35 @@ impl Inner {
             settings_len: bytes.len() as u64,
             pending: HashMap::new(),
             last_persist: Instant::now(),
+            openwrt: None,
+        })
+    }
+
+    fn open_openwrt(layout: Layout) -> Result<Self, TrafficError> {
+        let mut segments = Segments::open(&layout.traffic_history)?;
+        segments.ensure_session_id()?;
+        let (settings, settings_len) = match std::fs::read(&layout.traffic_settings) {
+            Ok(bytes) => {
+                let parsed: TrafficSettings = serde_json::from_slice(&bytes)?;
+                traffic_rotation::validate(&parsed)?;
+                (parsed, bytes.len() as u64)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let defaults = TrafficSettings::default();
+                let len = serde_json::to_vec(&defaults)?.len() as u64;
+                (defaults, len)
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let openwrt = OpenwrtRuntime::new(layout);
+        Ok(Self {
+            segments,
+            ceiling: None,
+            settings,
+            settings_len,
+            pending: HashMap::new(),
+            last_persist: Instant::now(),
+            openwrt: Some(openwrt),
         })
     }
 }
@@ -211,6 +265,7 @@ impl TrafficStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn history(
         &self,
         since: i64,
@@ -224,21 +279,6 @@ impl TrafficStore {
         summarize(inner, since, None, dimension, now)
     }
 
-    pub(crate) fn history_range(
-        &self,
-        since: i64,
-        until: Option<i64>,
-        dimension: TrafficDimension,
-    ) -> Result<TrafficHistory, TrafficError> {
-        summarize(
-            self.lock()?.ready()?,
-            since,
-            until,
-            dimension,
-            Utc::now().timestamp_millis(),
-        )
-    }
-
     pub(crate) fn update_settings(
         &self,
         settings: TrafficSettings,
@@ -247,44 +287,64 @@ impl TrafficStore {
         let mut state = self.lock()?;
         let inner = state.ready()?;
         traffic_rotation::validate(&settings)?;
-        // Commit the old policy's cutoff before a wider retention policy
-        // can make the expired portion of a shared segment visible again.
         let cutoff = traffic_rotation::storage_cutoff(&inner.settings, now).unwrap_or(i64::MIN);
         let settings_len = inner.settings_len;
         inner.segments.persist(&[], cutoff, None, settings_len)?;
         inner.pending.retain(|key, _| key.time >= cutoff);
         let settings = capped(settings, inner.ceiling);
-        let data = serde_json::to_vec(&settings)?;
-        replace_metadata(inner.segments.root(), SETTINGS_FILE, &data)?;
+        let mut data = serde_json::to_vec_pretty(&settings)?;
+        data.push(b'\n');
+
+        if let Some(ow) = inner.openwrt.as_ref() {
+            if inner.settings != settings || !ow.layout.traffic_settings.is_file() {
+                write_atomic(&ow.layout.traffic_settings, &data, 0o600)?;
+            }
+            inner.settings = settings;
+            inner.settings_len = data.len() as u64;
+            return persist_ram_only(inner, now);
+        }
+
+        let compact = serde_json::to_vec(&settings)?;
+        replace_metadata(inner.segments.root(), SETTINGS_FILE, &compact)?;
         inner.settings = settings;
-        inner.settings_len = data.len() as u64;
+        inner.settings_len = compact.len() as u64;
         inner.segments.settings_replaced()?;
         persist(inner, now)
     }
 
-    pub(crate) fn clear(&self) -> Result<(), TrafficError> {
+    pub(crate) fn flush(&self) -> Result<(), TrafficError> {
         let mut state = self.lock()?;
         let inner = state.ready()?;
-        let result = inner.segments.clear();
-        if inner.segments.empty() {
-            // Cursor publication precedes unlink. A cleanup error must not
-            // leave older pending samples visible after a committed clear.
-            inner.pending.clear();
+        let now = Utc::now().timestamp_millis();
+        if inner.openwrt.is_some() {
+            persist_ram_only(inner, now)
+        } else {
+            persist(inner, now)
         }
-        result
-    }
-
-    pub(crate) fn flush(&self) -> Result<(), TrafficError> {
-        persist(self.lock()?.ready()?, Utc::now().timestamp_millis())
     }
 
     pub(crate) fn maintain(&self, now: i64) -> Result<(), TrafficError> {
         if let StoreState::Ready(inner) = &mut *self.lock()?
             && inner.last_persist.elapsed() >= PERSIST_INTERVAL
         {
-            persist(inner, now)?;
+            if inner.openwrt.is_some() {
+                persist_ram_only(inner, now)?;
+            } else {
+                persist(inner, now)?;
+            }
         }
         Ok(())
+    }
+
+    pub(crate) fn maintain_ram_now(&self, now: i64) -> Result<(), TrafficError> {
+        if let StoreState::Ready(inner) = &mut *self.lock()? {
+            persist_ram_only(inner, now)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn wait_schedule_change(&self) {
+        self.schedule_notify.notified().await;
     }
 
     pub(crate) async fn blocking<T: Send + 'static>(
@@ -300,9 +360,7 @@ impl TrafficStore {
     }
 }
 
-fn persist(inner: &mut Inner, now: i64) -> Result<(), TrafficError> {
-    let cutoff = traffic_rotation::storage_cutoff(&inner.settings, now).unwrap_or(i64::MIN);
-    let cutoff = inner.segments.visible_since(cutoff);
+fn collect_pending_rows(inner: &Inner, cutoff: i64) -> Vec<Row> {
     let mut rows: Vec<_> = inner
         .pending
         .iter()
@@ -318,6 +376,13 @@ fn persist(inner: &mut Inner, now: i64) -> Result<(), TrafficError> {
         })
         .collect();
     rows.sort_unstable_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+    rows
+}
+
+fn persist(inner: &mut Inner, now: i64) -> Result<(), TrafficError> {
+    let cutoff = traffic_rotation::storage_cutoff(&inner.settings, now).unwrap_or(i64::MIN);
+    let cutoff = inner.segments.visible_since(cutoff);
+    let rows = collect_pending_rows(inner, cutoff);
     inner
         .segments
         .persist(&rows, cutoff, inner.settings.max_bytes, inner.settings_len)?;
@@ -326,7 +391,33 @@ fn persist(inner: &mut Inner, now: i64) -> Result<(), TrafficError> {
     inner.segments.sync_publication()
 }
 
-fn summarize(
+pub(super) fn persist_ram_only(inner: &mut Inner, now: i64) -> Result<(), TrafficError> {
+    let cutoff = traffic_rotation::storage_cutoff(&inner.settings, now).unwrap_or(i64::MIN);
+    let cutoff = inner.segments.visible_since(cutoff);
+    let rows = collect_pending_rows(inner, cutoff);
+    if !rows.is_empty() {
+        inner
+            .segments
+            .persist(&rows, cutoff, None, inner.settings_len)?;
+        inner.segments.sync_publication()?;
+        inner.pending.clear();
+    }
+    inner.last_persist = Instant::now();
+    if let Some(ow) = inner.openwrt.as_mut() {
+        let mem_limit = ow.storage_config.traffic_memory_max_bytes;
+        let dropped = inner.segments.evict_for_ram_budget(
+            mem_limit,
+            inner.settings_len,
+            ow.last_disk_watermark.as_ref(),
+        )?;
+        if !dropped.is_empty() {
+            ow.record_missing_ranges(dropped, "memory_ceiling_unsynced");
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn summarize(
     inner: &Inner,
     since: i64,
     until: Option<i64>,
@@ -369,10 +460,10 @@ fn summarize(
         storage_bytes: usize::try_from(inner.segments.storage_bytes() + inner.settings_len)
             .unwrap_or(usize::MAX),
         totals,
+        persistence: build_persistence_view(inner),
     })
 }
 
-/// Keeps the reported limit honest on hosts whose storage has a fixed ceiling.
 pub(crate) fn capped(mut settings: TrafficSettings, ceiling: Option<u64>) -> TrafficSettings {
     settings.max_bytes = match (settings.max_bytes, ceiling) {
         (Some(limit), Some(ceiling)) => Some(limit.min(ceiling)),
@@ -387,84 +478,4 @@ pub(crate) struct TrafficDelta {
     pub(crate) label: String,
     pub(crate) download: i64,
     pub(crate) upload: i64,
-}
-
-pub(crate) fn router() -> Router<Arc<AppState>> {
-    Router::new().route(
-        "/api/v1/runtime/traffic/history",
-        get(history).patch(update_settings).delete(clear),
-    )
-}
-
-#[derive(Deserialize)]
-struct HistoryQuery {
-    #[serde(default)]
-    since: i64,
-    until: Option<i64>,
-    #[serde(default = "default_dimension")]
-    dimension: TrafficDimension,
-}
-
-fn default_dimension() -> TrafficDimension {
-    TrafficDimension::Host
-}
-
-async fn history(
-    State(state): State<Arc<AppState>>,
-    Query(query): Query<HistoryQuery>,
-) -> Response {
-    let history = state
-        .traffic
-        .blocking(move |store| {
-            if query.since == 0 && query.until.is_none() {
-                store.history(0, query.dimension, Utc::now().timestamp_millis())
-            } else {
-                store.history_range(query.since, query.until, query.dimension)
-            }
-        })
-        .await;
-    result(history)
-}
-
-async fn update_settings(
-    State(state): State<Arc<AppState>>,
-    Json(settings): Json<TrafficSettings>,
-) -> Response {
-    match state
-        .traffic
-        .blocking(move |store| store.update_settings(settings, Utc::now().timestamp_millis()))
-        .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(TrafficError::Rotation(error)) => api::api_error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_TRAFFIC_SETTINGS",
-            error.to_string(),
-        ),
-        Err(error) => internal_error(&error),
-    }
-}
-
-async fn clear(State(state): State<Arc<AppState>>) -> Response {
-    match state.traffic.blocking(TrafficStore::clear).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => internal_error(&error),
-    }
-}
-
-fn result(value: Result<TrafficHistory, TrafficError>) -> Response {
-    value.map_or_else(
-        |error| internal_error(&error),
-        |history| Json(history).into_response(),
-    )
-}
-
-fn internal_error(error: &TrafficError) -> Response {
-    let status = match error {
-        TrafficError::Initializing | TrafficError::InitializationFailed(_) => {
-            StatusCode::SERVICE_UNAVAILABLE
-        }
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    api::api_error(status, "TRAFFIC_HISTORY_ERROR", error.to_string())
 }

@@ -1,3 +1,4 @@
+mod storage;
 mod ui_settings;
 
 use std::{net::SocketAddr, sync::Arc};
@@ -109,6 +110,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(crate::capture_api::router())
         .merge(crate::bundle_api::router())
         .merge(crate::web_ui_api::router())
+        .merge(storage::router())
         .merge(ui_settings::router())
         .layer(middleware::from_fn_with_state(state.clone(), security))
         .fallback(crate::web_ui_api::static_file)

@@ -3,7 +3,7 @@ use std::{io, path::PathBuf};
 use sempre_artifact::ArtifactError;
 use sempre_control_plane::ControlError;
 use sempre_core::{ReferenceError, RegistryError};
-use sempre_state::{LayoutError, StateError};
+use sempre_state::{LayoutError, MountGuardError, StateError, StorageConfigError};
 use sempre_subscription::SubscriptionError;
 use sempre_supervisor::SupervisorError;
 use thiserror::Error;
@@ -14,6 +14,10 @@ pub enum ManagerError {
     State(#[from] StateError),
     #[error(transparent)]
     Layout(#[from] LayoutError),
+    #[error(transparent)]
+    StorageConfig(#[from] StorageConfigError),
+    #[error(transparent)]
+    MountGuard(#[from] MountGuardError),
     #[error(transparent)]
     Reference(#[from] ReferenceError),
     #[error("{0} is not available on OpenWrt, which only runs sing-box")]

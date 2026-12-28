@@ -15,9 +15,6 @@ use tracing::info;
 
 use crate::{ClientError, VERSION, api, listener};
 
-/// The history lives in RAM on a router, so it stays small whatever the settings say.
-const OPENWRT_TRAFFIC_CEILING: u64 = 4 << 20;
-
 pub(crate) async fn run(mode: Mode, listen_override: Option<&str>) -> Result<(), ClientError> {
     run_with_layout(Layout::for_mode(mode)?, listen_override, None, None).await
 }
@@ -112,15 +109,9 @@ pub(crate) async fn run_with_layout(
         Ok(())
     });
     let traffic_shutdown = shutdown_sender.subscribe();
+    let traffic_layout = layout.clone();
     let traffic = tokio::spawn(async move {
-        crate::traffic_collector::run(
-            traffic_store,
-            layout.core_control,
-            layout.traffic_history,
-            layout.openwrt.then_some(OPENWRT_TRAFFIC_CEILING),
-            traffic_shutdown,
-        )
-        .await;
+        crate::traffic_collector::run(traffic_store, traffic_layout, traffic_shutdown).await;
         Ok(())
     });
 

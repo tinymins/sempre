@@ -49,6 +49,7 @@ mod service_deploy;
 mod service_readiness;
 mod source_loading;
 mod startup_task;
+mod storage;
 mod subscription;
 mod subscription_catalog;
 mod subscription_mutation;
@@ -100,6 +101,7 @@ pub use sempre_bundle::DeployComponent;
 pub use sempre_bundle::Export as BundleExport;
 pub use service_deploy::uninstall_system_service;
 pub use startup_task::{StartupLogEntry, StartupTask};
+pub use storage::{CoreStorageStatus, degraded_core_workdir};
 pub use subscription::SubscriptionRender;
 pub use subscription_tools::{
     ProfileDebugProgress, ProfileDebugResult, ProfileDebugSource, SourceInspection,
@@ -132,6 +134,7 @@ pub struct Manager<R = ProcessRunner> {
     dns_frontend: Arc<dns_runtime::DnsFrontendRuntime>,
     dns_settings: Arc<dns_settings::DnsSettingsStore>,
     network_settings: Arc<network_settings::NetworkSettingsStore>,
+    storage_runtime: Arc<storage::StorageRuntime>,
 }
 
 impl Manager<ProcessRunner> {
@@ -212,6 +215,7 @@ impl<R: VersionRunner> Manager<R> {
             dns_frontend,
             dns_settings,
             network_settings,
+            storage_runtime: Arc::default(),
         })
     }
 

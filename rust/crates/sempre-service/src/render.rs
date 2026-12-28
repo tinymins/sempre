@@ -86,6 +86,8 @@ pub(crate) fn openwrt_keep(
         format!("{home}/cn_ip.txt"),
         format!("{home}/dns.json"),
         format!("{home}/network.json"),
+        format!("{home}/storage.json"),
+        format!("{home}/traffic-settings.json"),
         format!("{home}/fetch-proxies.json"),
         format!("{home}/service-update.json"),
         format!("{home}/firewall.include"),

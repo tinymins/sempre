@@ -48,12 +48,9 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
                 "active core binary or configuration is unavailable".into(),
             ));
         }
-        let data = self.store.layout().core_data.join(&deployment.core);
-        fs::create_dir_all(&data)
-            .map_err(|error| ManagerError::io("create core data directory", error))?;
-        if self.store.layout().openwrt && deployment.core == "sing-box" {
-            crate::core_dashboard::prepare(&data)?;
-        }
+        let data = self
+            .resolve_core_working_directory(&deployment.core)
+            .await?;
         let control_directory = self.reset_control_directory(&deployment.core)?;
         let runtime = if self.store.layout().openwrt {
             adapter.prepare_runtime_keeping_controller(&config, &control_directory)?
@@ -63,6 +60,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
         if deployment.core == "sing-box" {
             if self.store.layout().openwrt {
                 self.adapt_openwrt_local_dns(&runtime.config);
+                self.record_core_runtime_storage(&data, &runtime.config);
             } else {
                 self.adapt_fakeip_runtime(&runtime.config);
             }
