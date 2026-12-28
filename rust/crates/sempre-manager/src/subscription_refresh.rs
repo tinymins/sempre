@@ -26,14 +26,22 @@ pub(crate) fn record_compilation(
     render: &SubscriptionRender,
     now: DateTime<Utc>,
 ) -> Result<(), ManagerError> {
-    if store.layout().openwrt {
-        let current = store.read()?;
-        let item = find_profile(&current, &original.id)?;
-        if item.revision == original.revision
-            && openwrt_catalog_unchanged(item, original, &updated, render)
-        {
-            return Ok(());
-        }
+    let current = store.read()?;
+    let item = find_profile(&current, &original.id)?;
+    if item.revision == original.revision && catalog_unchanged(item, original, &updated, render) {
+        let remote_synced = updated
+            .extra
+            .get("remote")
+            .and_then(|remote| remote.get("last_synced_at"))
+            .cloned();
+        let sources = updated.sources;
+        let _ = store.update_profile_telemetry(&original.id, |telemetry| {
+            telemetry.last_check = Some(json!(now));
+            telemetry.last_result = Some(json!("configuration compiled"));
+            telemetry.remote_last_synced_at = remote_synced;
+            telemetry.set_sources(&sources);
+        });
+        return Ok(());
     }
     store.update(|catalog| {
         let item = catalog
@@ -76,7 +84,7 @@ pub(crate) fn record_compilation(
     Ok(())
 }
 
-fn openwrt_catalog_unchanged(
+fn catalog_unchanged(
     stored: &Profile,
     original: &Profile,
     updated: &Profile,

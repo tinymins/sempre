@@ -1,4 +1,9 @@
-use std::{fs, io, net::SocketAddr, path::PathBuf};
+use std::{
+    fs, io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use sha2::{Digest, Sha256};
 
@@ -73,7 +78,11 @@ impl Fetcher {
         };
         let path = self.store.cache_path(&key).with_extension("rules");
         if self.store.layout().openwrt {
-            let content = fs::read(&path).map_err(SubscriptionError::ReadSnapshot)?;
+            let content = match fs::read(&path) {
+                Ok(content) => content,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(SubscriptionError::ReadSnapshot(error)),
+            };
             if format!("{:x}", Sha256::digest(&content)) != entry.snapshot_hash {
                 return Err(SubscriptionError::SnapshotIntegrity {
                     hash: entry.snapshot_hash,
@@ -86,10 +95,8 @@ impl Fetcher {
             }));
         }
         let content = self.store.read_blob(&entry.snapshot_hash)?;
-        if fs::read(&path).ok().as_deref() != Some(content.as_slice()) {
-            sempre_state::write_atomic(&path, &content, 0o600)
-                .map_err(SubscriptionError::WriteCache)?;
-        }
+        let blob_path = self.store.blob_path(&entry.snapshot_hash);
+        sync_rule_set_file(&blob_path, &path, &content)?;
         Ok(Some(RuleSetSnapshot {
             path,
             content,
@@ -179,10 +186,16 @@ impl Fetcher {
             self.store.save_blob(&snapshot.content)?
         };
         let path = self.store.cache_path(&key).with_extension("rules");
-        // Keep a stable path so the running core can watch validated updates.
-        if fs::read(&path).ok().as_deref() != Some(snapshot.content.as_slice()) {
-            sempre_state::write_atomic(&path, &snapshot.content, 0o600)
-                .map_err(SubscriptionError::WriteCache)?;
+        // Keep a stable path so the running core can watch validated updates without storing a
+        // duplicate multi-megabyte copy alongside the verified content-addressed blob.
+        if self.store.layout().openwrt {
+            if fs::read(&path).ok().as_deref() != Some(snapshot.content.as_slice()) {
+                sempre_state::write_atomic(&path, &snapshot.content, 0o600)
+                    .map_err(SubscriptionError::WriteCache)?;
+            }
+        } else {
+            let blob_path = self.store.blob_path(&snapshot_hash);
+            sync_rule_set_file(&blob_path, &path, &snapshot.content)?;
         }
         self.write_cache_if_changed(
             &key,
@@ -212,6 +225,50 @@ pub fn rule_set_cache_key(url: &str, format: &str) -> String {
 
 fn rule_set_key(url: &str, format: &str) -> String {
     format!("core-rule-set\0{format}\0{url}")
+}
+
+fn sync_rule_set_file(
+    blob_path: &Path,
+    rules_path: &Path,
+    content: &[u8],
+) -> Result<(), SubscriptionError> {
+    if same_inode_or_bytes(blob_path, rules_path, content) {
+        return Ok(());
+    }
+    if let Some(parent) = rules_path.parent()
+        && fs::create_dir_all(parent).is_ok()
+    {
+        static LINK_SEQ: AtomicU64 = AtomicU64::new(1);
+        let staging = parent.join(format!(
+            ".sempre-rule-link-{}-{}",
+            std::process::id(),
+            LINK_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_file(&staging);
+        if fs::hard_link(blob_path, &staging).is_ok() {
+            if fs::rename(&staging, rules_path).is_ok() {
+                let _ = sempre_state::sync_directory(parent);
+                return Ok(());
+            }
+            let _ = fs::remove_file(&staging);
+        }
+    }
+    sempre_state::write_atomic(rules_path, content, 0o600).map_err(SubscriptionError::WriteCache)
+}
+
+fn same_inode_or_bytes(blob_path: &Path, rules_path: &Path, content: &[u8]) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if let (Ok(left), Ok(right)) = (fs::metadata(blob_path), fs::metadata(rules_path))
+            && left.dev() == right.dev()
+            && left.ino() == right.ino()
+        {
+            return true;
+        }
+    }
+    let _ = blob_path;
+    fs::read(rules_path).ok().as_deref() == Some(content)
 }
 
 #[cfg(test)]

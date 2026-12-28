@@ -173,19 +173,20 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
         };
         if self.store.layout().openwrt {
             self.store.update_volatile_best_effort(apply)?;
+            let _ = self
+                .subscriptions
+                .update_profile_telemetry(id, |telemetry| {
+                    telemetry.last_check = Some(json!(now));
+                    telemetry.last_result = Some(json!(error));
+                });
             return Ok(());
         }
         self.store.update(apply)?;
-        self.subscriptions.update(|catalog| {
-            let profile = catalog
-                .profiles
-                .iter_mut()
-                .find(|profile| profile.id == id)
-                .ok_or_else(|| SubscriptionError::Invalid("profile was not found".into()))?;
-            profile.extra.insert("last_check".into(), json!(now));
-            profile.extra.insert("last_result".into(), json!(error));
-            Ok(())
-        })?;
+        self.subscriptions
+            .update_profile_telemetry(id, |telemetry| {
+                telemetry.last_check = Some(json!(now));
+                telemetry.last_result = Some(json!(error));
+            })?;
         Ok(())
     }
 }

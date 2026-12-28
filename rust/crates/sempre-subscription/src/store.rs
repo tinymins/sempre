@@ -4,7 +4,7 @@ use chrono::Utc;
 use fs2::FileExt as _;
 use sha2::{Digest, Sha256};
 
-use crate::{Catalog, MAX_SOURCE_SIZE, SubscriptionError, validate};
+use crate::{Catalog, MAX_SOURCE_SIZE, ProfileTelemetry, SubscriptionError, telemetry, validate};
 
 #[derive(Clone, Debug)]
 pub struct SubscriptionStore {
@@ -51,7 +51,26 @@ impl SubscriptionStore {
             clear_derived_configuration(&mut catalog);
             validate::catalog(&catalog)?;
             self.write_unlocked(&catalog)?;
+            telemetry::clear(&self.layout);
             Ok(catalog)
+        })
+    }
+
+    /// Updates non-structural check timestamps and fetch status in volatile cache without
+    /// rewriting the persistent subscription catalog.
+    pub fn update_profile_telemetry(
+        &self,
+        profile_id: &str,
+        mutate: impl FnOnce(&mut ProfileTelemetry),
+    ) -> Result<(), SubscriptionError> {
+        self.with_lock(|| {
+            let catalog = self.read_persistent_unlocked()?;
+            let profile = catalog
+                .profiles
+                .iter()
+                .find(|item| item.id == profile_id)
+                .ok_or_else(|| SubscriptionError::Invalid("profile was not found".into()))?;
+            telemetry::update_profile(&self.layout, profile, mutate)
         })
     }
 
@@ -110,6 +129,7 @@ impl SubscriptionStore {
                 }
             }
         }
+        telemetry::clear(&self.layout);
         Ok(())
     }
 
@@ -149,6 +169,13 @@ impl SubscriptionStore {
     }
 
     fn read_unlocked(&self) -> Result<Catalog, SubscriptionError> {
+        let mut catalog = self.read_persistent_unlocked()?;
+        telemetry::apply_to_catalog(&self.layout, &mut catalog);
+        validate::catalog(&catalog)?;
+        Ok(catalog)
+    }
+
+    fn read_persistent_unlocked(&self) -> Result<Catalog, SubscriptionError> {
         let data = fs::read(&self.layout.subscription_catalog).map_err(SubscriptionError::Read)?;
         let mut catalog: Catalog =
             serde_json::from_slice(&data).map_err(SubscriptionError::Decode)?;

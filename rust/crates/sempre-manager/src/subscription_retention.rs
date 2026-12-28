@@ -118,6 +118,11 @@ fn prune_locked<R: VersionRunner>(manager: &Manager<R>) {
         let metadata_path = layout.subscription_cache.join(format!("{stem}.json"));
         if let Ok(bytes) = fs::read(&metadata_path)
             && let Ok(entry) = serde_json::from_slice::<Value>(&bytes)
+            && !(layout.openwrt
+                && entry
+                    .get("fetch_mode")
+                    .and_then(Value::as_str)
+                    .is_some_and(|mode| mode.starts_with("rule-set:")))
             && let Some(hash) = entry.get("snapshot_hash").and_then(Value::as_str)
             && is_sha256(hash)
         {

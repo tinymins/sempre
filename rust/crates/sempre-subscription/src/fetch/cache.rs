@@ -19,8 +19,7 @@ impl Fetcher {
             std::fs::read(self.store.cache_path(key)).map_err(SubscriptionError::ReadCache)?;
         let mut entry: CacheEntry =
             serde_json::from_slice(&data).map_err(SubscriptionError::DecodeCache)?;
-        if self.store.layout().openwrt
-            && let Ok(volatile_data) = std::fs::read(self.store.volatile_cache_path(key))
+        if let Ok(volatile_data) = std::fs::read(self.store.volatile_cache_path(key))
             && let Ok(volatile) = serde_json::from_slice::<CacheEntry>(&volatile_data)
             && volatile.snapshot_hash == entry.snapshot_hash
             && volatile.fetched_at > entry.fetched_at
@@ -47,8 +46,7 @@ impl Fetcher {
         previous: Option<&CacheEntry>,
         entry: &CacheEntry,
     ) -> Result<(), SubscriptionError> {
-        if self.store.layout().openwrt
-            && previous.is_some_and(|prev| prev.snapshot_hash == entry.snapshot_hash)
+        if previous.is_some_and(|prev| prev.snapshot_hash == entry.snapshot_hash)
             && self.store.cache_path(key).is_file()
         {
             let mut data =
@@ -62,9 +60,7 @@ impl Fetcher {
             return Ok(());
         }
         self.write_cache(key, entry)?;
-        if self.store.layout().openwrt {
-            let _ = std::fs::remove_file(self.store.volatile_cache_path(key));
-        }
+        let _ = std::fs::remove_file(self.store.volatile_cache_path(key));
         Ok(())
     }
 }

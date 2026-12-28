@@ -3,6 +3,7 @@ mod fetch;
 mod model;
 mod remote;
 mod store;
+mod telemetry;
 mod validate;
 
 pub use error::SubscriptionError;
@@ -14,3 +15,4 @@ pub use fetch::{
 pub use model::{CATALOG_SCHEMA, Catalog, MAX_SOURCE_SIZE, new_profile};
 pub use remote::{RemoteClient, RemoteResult};
 pub use store::SubscriptionStore;
+pub use telemetry::{ProfileTelemetry, SourceTelemetry};
