@@ -8,7 +8,7 @@ use super::{
         DnsQueryTrace, DnsRuleHit, DnsTraceNode, DnsTraceReport, DnsTransportInfo, Provenance,
     },
     preview_adguard::{AdgPreviewOutcome, preview_adguard_yaml},
-    preview_core::preview_singbox_dns,
+    preview_core_other::preview_core_dns,
     preview_openwrt::{OpenwrtNextHop, preview_openwrt_capture},
 };
 
@@ -34,11 +34,22 @@ pub(crate) struct PreviewContext<'a> {
     pub frontend_steps: Option<FrontendPreviewFn<'a>>,
 }
 
+#[cfg(test)]
 pub(crate) fn build_preview_report(
     domain: &str,
     is_ip_literal: bool,
     query_types: &[String],
     ctx: &PreviewContext<'_>,
+) -> DnsTraceReport {
+    build_preview_report_for_core(domain, is_ip_literal, query_types, ctx, None)
+}
+
+pub(crate) fn build_preview_report_for_core(
+    domain: &str,
+    is_ip_literal: bool,
+    query_types: &[String],
+    ctx: &PreviewContext<'_>,
+    core_name: Option<&str>,
 ) -> DnsTraceReport {
     if is_ip_literal {
         let node = simple_rule_child(
@@ -79,7 +90,7 @@ pub(crate) fn build_preview_report(
             client: None,
             observed_at: None,
             final_response: None,
-            nodes: build_preview_nodes_for_qtype(domain, qtype, ctx),
+            nodes: build_preview_nodes_for_qtype(domain, qtype, ctx, core_name),
         })
         .collect();
 
@@ -105,17 +116,18 @@ fn build_preview_nodes_for_qtype(
     domain: &str,
     qtype: &str,
     ctx: &PreviewContext<'_>,
+    core_name: Option<&str>,
 ) -> Vec<DnsTraceNode> {
     match ctx.entry.trim() {
         "custom" => return vec![build_custom_preview_node(domain, qtype, ctx.custom_dns)],
         "dnsmasq" => return vec![preview_dnsmasq(domain, qtype, ctx)],
         "core" => {
             let mut out = Vec::new();
-            append_core_preview(domain, qtype, ctx, &mut out);
+            append_core_preview(domain, qtype, ctx, core_name, &mut out);
             return out;
         }
-        "adguard" => return preview_from_adguard(domain, qtype, ctx),
-        "system" => return preview_from_system(domain, qtype, ctx),
+        "adguard" => return preview_from_adguard(domain, qtype, ctx, core_name),
+        "system" => return preview_from_system(domain, qtype, ctx, core_name),
         _ => {}
     }
 
@@ -140,7 +152,7 @@ fn build_preview_nodes_for_qtype(
             }
             OpenwrtNextHop::Core => {}
         }
-        append_core_preview(domain, qtype, ctx, &mut nodes);
+        append_core_preview(domain, qtype, ctx, core_name, &mut nodes);
         return nodes;
     }
 
@@ -151,7 +163,7 @@ fn build_preview_nodes_for_qtype(
             return nodes;
         }
     }
-    append_core_preview(domain, qtype, ctx, &mut nodes);
+    append_core_preview(domain, qtype, ctx, core_name, &mut nodes);
     nodes
 }
 
@@ -159,10 +171,12 @@ fn append_core_preview(
     domain: &str,
     qtype: &str,
     ctx: &PreviewContext<'_>,
+    core_name: Option<&str>,
     nodes: &mut Vec<DnsTraceNode>,
 ) {
-    if let Some(core_cfg) = ctx.core_config {
-        let (core_node, touches_local_dnsmasq) = preview_singbox_dns(domain, qtype, core_cfg);
+    if let Some((core_node, touches_local_dnsmasq)) =
+        preview_core_dns(domain, qtype, core_name, ctx.core_config)
+    {
         nodes.push(core_node);
         if ctx.openwrt && touches_local_dnsmasq {
             nodes.push(preview_dnsmasq(domain, qtype, ctx));
@@ -170,7 +184,12 @@ fn append_core_preview(
     }
 }
 
-fn preview_from_adguard(domain: &str, qtype: &str, ctx: &PreviewContext<'_>) -> Vec<DnsTraceNode> {
+fn preview_from_adguard(
+    domain: &str,
+    qtype: &str,
+    ctx: &PreviewContext<'_>,
+    core_name: Option<&str>,
+) -> Vec<DnsTraceNode> {
     let adg_port = ctx.capture.and_then(|c| c.front_dns_port).unwrap_or(5553);
     let (adg_node, outcome) =
         preview_adguard_yaml(domain, qtype, adg_port, ctx.adguard_yaml, ctx.core_dns_port);
@@ -178,12 +197,17 @@ fn preview_from_adguard(domain: &str, qtype: &str, ctx: &PreviewContext<'_>) -> 
     match outcome {
         AdgPreviewOutcome::Terminated => {}
         AdgPreviewOutcome::Dnsmasq => nodes.push(preview_dnsmasq(domain, qtype, ctx)),
-        AdgPreviewOutcome::Core => append_core_preview(domain, qtype, ctx, &mut nodes),
+        AdgPreviewOutcome::Core => append_core_preview(domain, qtype, ctx, core_name, &mut nodes),
     }
     nodes
 }
 
-fn preview_from_system(domain: &str, qtype: &str, ctx: &PreviewContext<'_>) -> Vec<DnsTraceNode> {
+fn preview_from_system(
+    domain: &str,
+    qtype: &str,
+    ctx: &PreviewContext<'_>,
+    core_name: Option<&str>,
+) -> Vec<DnsTraceNode> {
     let ns = ctx.system_nameserver.unwrap_or(if ctx.openwrt {
         "/etc/resolv.conf"
     } else {
@@ -221,12 +245,15 @@ fn preview_from_system(domain: &str, qtype: &str, ctx: &PreviewContext<'_>) -> V
         nodes.push(preview_dnsmasq(domain, qtype, ctx));
     } else if !ctx.openwrt
         && let Some(frontend_fn) = ctx.frontend_steps
-        && (ns.starts_with("127.0.0.1") || ns == "OS resolver")
+        && (ns.starts_with("127.0.0.1")
+            || ns.starts_with("[::1]")
+            || ns.starts_with("192.0.2.1")
+            || ns == "OS resolver")
     {
         let (fe_node, forwards_to_core) = build_frontend_preview_node(domain, qtype, frontend_fn);
         nodes.push(fe_node);
         if forwards_to_core {
-            append_core_preview(domain, qtype, ctx, &mut nodes);
+            append_core_preview(domain, qtype, ctx, core_name, &mut nodes);
         }
     }
     nodes

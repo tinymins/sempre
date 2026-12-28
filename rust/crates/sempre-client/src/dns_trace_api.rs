@@ -9,6 +9,7 @@ pub(crate) mod model;
 mod preview;
 mod preview_adguard;
 mod preview_core;
+mod preview_core_other;
 mod preview_openwrt;
 pub(crate) mod probe_driver;
 mod singbox_live;
@@ -42,9 +43,9 @@ use crate::{
 use active_probe::{ActiveDnsInput, run_active_dns_trace};
 use live_capture::{LiveCaptureInput, run_live_capture};
 use model::{DnsEntryOption, DnsTraceReport, extract_target_domain, normalize_query_types};
-use preview::{PreviewContext, build_preview_report};
+use preview::{PreviewContext, build_preview_report_for_core};
 use system_resolver::{
-    discover_primary_system_nameserver, load_active_core_json, normalize_custom_endpoint,
+    discover_primary_system_nameserver, load_active_core_info, normalize_custom_endpoint,
     read_resolv_auto,
 };
 
@@ -255,7 +256,7 @@ pub(crate) async fn compute_preview(
         None
     };
     let custom_ep = normalize_custom_endpoint(custom_dns);
-    let core_cfg = load_active_core_json(state);
+    let (core_name, core_cfg) = load_active_core_info(state);
     let fe_handle = state.manager.dns_diagnostic_handle().await;
     let fe_clos = fe_handle
         .as_ref()
@@ -283,7 +284,7 @@ pub(crate) async fn compute_preview(
         core_config: core_cfg.as_ref(),
         frontend_steps: fe_ref,
     };
-    build_preview_report(domain, is_ip, &qtypes, &ctx)
+    build_preview_report_for_core(domain, is_ip, &qtypes, &ctx, core_name.as_deref())
 }
 
 async fn post_trace(

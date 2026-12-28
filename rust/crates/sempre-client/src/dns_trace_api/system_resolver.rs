@@ -1,11 +1,24 @@
 //! OS system DNS endpoint discovery and effective runtime core configuration loader.
 use std::fs;
+#[cfg(target_os = "windows")]
+use std::net::IpAddr;
 
 use serde_json::Value;
 
 use crate::api::AppState;
 
 pub(crate) async fn discover_primary_system_nameserver() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(Ok(Some(ip))) =
+            tokio::task::spawn_blocking(sempre_network::windows::primary_system_dns).await
+        {
+            return Some(match ip {
+                IpAddr::V4(v4) => format!("{v4}:53"),
+                IpAddr::V6(v6) => format!("[{v6}]:53"),
+            });
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         if let Ok(out) = tokio::process::Command::new("/usr/sbin/scutil")
@@ -98,11 +111,23 @@ pub(crate) fn normalize_custom_endpoint(raw: &str) -> String {
     }
 }
 
-pub(crate) fn load_active_core_json(state: &AppState) -> Option<Value> {
-    let effective = state.manager.effective_runtime_config().ok()?;
-    serde_json::from_str(&effective.content)
-        .or_else(|_| serde_yaml::from_str(&effective.content))
+pub(crate) fn load_active_core_info(state: &AppState) -> (Option<String>, Option<Value>) {
+    if let Ok(effective) = state.manager.effective_runtime_config() {
+        let parsed = serde_json::from_str(&effective.content)
+            .or_else(|_| serde_yaml::from_str(&effective.content))
+            .ok();
+        return (Some(effective.core), parsed);
+    }
+    let selected = state
+        .manager
+        .state()
         .ok()
+        .and_then(|doc| doc.selected.map(|sel| sel.core));
+    (selected, None)
+}
+
+pub(crate) fn load_active_core_json(state: &AppState) -> Option<Value> {
+    load_active_core_info(state).1
 }
 
 pub(crate) fn read_resolv_auto() -> Vec<String> {

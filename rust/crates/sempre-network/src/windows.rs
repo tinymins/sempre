@@ -260,3 +260,91 @@ pub fn dns_interfaces() -> Result<Vec<DnsInterface>, NetworkError> {
     }
     Ok(result)
 }
+
+/// Discovers the primary system DNS server across IPv4 and IPv6 default-route interfaces
+/// without sending any neighbor-warming probe packets.
+pub fn primary_system_dns() -> Result<Option<IpAddr>, NetworkError> {
+    let all_routes = routes()?;
+    let best_v4_idx = best_default_route_index(&all_routes, false);
+    let best_v6_idx = best_default_route_index(&all_routes, true);
+
+    let mut v4_match: Option<IpAddr> = None;
+    let mut v6_match: Option<IpAddr> = None;
+    let mut fallback: Option<IpAddr> = None;
+
+    for adapter in ipconfig::get_adapters().map_err(io::Error::other)? {
+        let usable_dns: Vec<IpAddr> = adapter
+            .dns_servers()
+            .iter()
+            .copied()
+            .filter(|ip| is_usable_windows_dns(*ip))
+            .collect();
+        if usable_dns.is_empty() {
+            continue;
+        }
+        let guid = adapter
+            .adapter_name()
+            .trim_matches(['{', '}'])
+            .to_ascii_lowercase();
+        let Ok(raw) = u128::from_str_radix(&guid.replace('-', ""), 16) else {
+            continue;
+        };
+        let guid_value = GUID::from_u128(raw);
+        let mut luid = NET_LUID_LH::default();
+        let mut v4_idx = 0;
+        // SAFETY: local initialized GUID/LUID/index buffers.
+        let has_v4_idx = unsafe {
+            ConvertInterfaceGuidToLuid(&raw const guid_value, &raw mut luid) == NO_ERROR
+                && ConvertInterfaceLuidToIndex(&raw const luid, &raw mut v4_idx) == NO_ERROR
+        };
+        let v6_idx = adapter.ipv6_if_index();
+        let v4_connected = has_v4_idx && interface(v4_idx, false).is_ok_and(|row| row.Connected);
+        let v6_connected = v6_idx != 0 && interface(v6_idx, true).is_ok_and(|row| row.Connected);
+        if !v4_connected && !v6_connected {
+            continue;
+        }
+
+        let first = usable_dns[0];
+        if v4_match.is_none() && has_v4_idx && best_v4_idx == Some(v4_idx) {
+            v4_match = Some(first);
+        }
+        if v6_match.is_none()
+            && ((v6_idx != 0 && best_v6_idx == Some(v6_idx))
+                || (has_v4_idx && best_v6_idx == Some(v4_idx)))
+        {
+            v6_match = Some(first);
+        }
+        if fallback.is_none() && !first.is_loopback() {
+            fallback = Some(first);
+        }
+    }
+
+    Ok(v4_match.or(v6_match).or(fallback))
+}
+
+fn best_default_route_index(routes: &[Route], ipv6: bool) -> Option<u32> {
+    let target = if ipv6 { "::/0" } else { "0.0.0.0/0" };
+    let mut best: Option<(u64, u32)> = None;
+    for route in routes.iter().filter(|r| r.destination == target) {
+        let iface_metric = interface(route.index, ipv6).map_or(u32::MAX / 2, |row| row.Metric);
+        let total = u64::from(route.metric) + u64::from(iface_metric);
+        if best.is_none_or(|(cur, _)| total < cur) {
+            best = Some((total, route.index));
+        }
+    }
+    best.map(|(_, idx)| idx)
+}
+
+fn is_usable_windows_dns(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => !v4.is_unspecified(),
+        IpAddr::V6(v6) => {
+            if v6.is_unspecified() {
+                return false;
+            }
+            // Ignore deprecated site-local DNS placeholders (`fec0:0:0:ffff::1..3`) synthesized by Windows.
+            let segs = v6.segments();
+            !(segs[0] == 0xfec0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0xffff)
+        }
+    }
+}
