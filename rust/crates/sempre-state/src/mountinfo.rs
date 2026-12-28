@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::StorageMediaKind;
+use crate::{Layout, StorageMediaKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MountEntry {
@@ -91,4 +91,93 @@ fn unescape_mount_path(raw: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(unix)]
+pub(crate) fn shares_device_with_system(layout: &Layout, prefix: &Path, target: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let Some(target_dev) = deepest_existing_ancestor(target)
+        .and_then(|ancestor| fs::metadata(ancestor).ok())
+        .map(|meta| meta.dev())
+    else {
+        return true;
+    };
+    device_matches_system(layout, prefix, target_dev)
+}
+
+#[cfg(unix)]
+pub(crate) fn fd_shares_device_with_system(
+    layout: &Layout,
+    prefix: &Path,
+    file: &fs::File,
+) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(meta) = file.metadata() else {
+        return true;
+    };
+    device_matches_system(layout, prefix, meta.dev())
+}
+
+#[cfg(unix)]
+fn device_matches_system(layout: &Layout, prefix: &Path, target_dev: u64) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    [
+        prefix,
+        &layout.home,
+        &prefix.join("overlay"),
+        &prefix.join("rom"),
+    ]
+    .into_iter()
+    .filter_map(|sys| fs::metadata(sys).ok().map(|meta| meta.dev()))
+    .any(|sys_dev| sys_dev == target_dev)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn shares_device_with_system(_layout: &Layout, _prefix: &Path, _target: &Path) -> bool {
+    false
+}
+
+#[cfg(not(unix))]
+pub(crate) fn fd_shares_device_with_system(
+    _layout: &Layout,
+    _prefix: &Path,
+    _file: &fs::File,
+) -> bool {
+    false
+}
+
+pub(crate) fn deepest_existing_ancestor(mut path: &Path) -> Option<&Path> {
+    loop {
+        if path.exists() {
+            return Some(path);
+        }
+        path = path.parent()?;
+    }
+}
+
+pub(crate) fn available_space_near(target: &Path) -> Option<u64> {
+    let ancestor = deepest_existing_ancestor(target)?;
+    fs2::available_space(ancestor).ok()
+}
+
+pub(crate) fn is_system_flash_path(layout: &Layout, prefix: &Path, target: &Path) -> bool {
+    target.starts_with(&layout.home)
+        || target.starts_with(prefix.join("etc"))
+        || target.starts_with(prefix.join("overlay"))
+        || target.starts_with(prefix.join("rom"))
+}
+
+pub(crate) fn is_real_root_openwrt(layout: &Layout) -> bool {
+    layout.openwrt && layout.home == Path::new("/etc/sempre")
+}
+
+pub(crate) fn host_prefix(layout: &Layout) -> PathBuf {
+    if layout.openwrt
+        && let Some(etc) = layout.home.parent()
+        && etc.file_name().and_then(|n| n.to_str()) == Some("etc")
+        && let Some(prefix) = etc.parent()
+    {
+        return prefix.to_path_buf();
+    }
+    PathBuf::from("/")
 }

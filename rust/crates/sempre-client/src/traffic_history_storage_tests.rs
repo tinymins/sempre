@@ -379,3 +379,66 @@ async fn three_task_stalled_disk_never_blocks_realtime_record_or_ram_maintain_an
     assert_eq!(persisted.totals.len(), 1);
     assert_eq!(persisted.totals[0].label, "realtime.example");
 }
+
+#[tokio::test]
+async fn tmpfs_mode_keeps_single_ram_store_and_offline_external_clear_fails_honestly() {
+    use crate::traffic_history::TrafficError;
+    use sempre_state::{Layout, StorageConfig, StorageConfigStore, prepare_and_bind};
+
+    let root = tempfile::tempdir().expect("root");
+    let layout = Layout::openwrt_at(root.path());
+    std::fs::create_dir_all(&layout.runtime).expect("runtime dir");
+
+    // 1. Default `/tmp/sempre/data` (`Tmpfs`) must keep only the single RAM store
+    //    and never create a duplicate `/tmp/sempre/data/traffic` copy.
+    let default_cfg = StorageConfig::default_for(&layout);
+    let tmp_store = TrafficStore::open_openwrt(layout.clone()).expect("open tmpfs store");
+    fill(&tmp_store, 5);
+    assert!(tmp_store.disk_save_interval().is_none());
+    assert!(!tmp_store.save_stats_on_shutdown());
+    assert!(
+        !tmp_store
+            .sync_ram_to_disk()
+            .await
+            .expect("tmpfs sync no-op")
+    );
+    assert!(
+        !default_cfg.traffic_dir().join("cursor").exists(),
+        "tmpfs mode must not maintain a duplicate traffic segment directory"
+    );
+    drop(tmp_store);
+
+    // 2. External disk mode: when external storage goes offline, `clear_all` must return
+    //    `MountGuard` error instead of silently succeeding and resurrecting history later.
+    let ssd_mount = root.path().join("mnt/ssd");
+    std::fs::create_dir_all(&ssd_mount).expect("mountpoint");
+    let mut ext_cfg = StorageConfig::default_for(&layout);
+    ext_cfg.data_dir = ssd_mount.join("sempre").display().to_string();
+    prepare_and_bind(&layout, &mut ext_cfg, false).expect("bind ssd");
+    StorageConfigStore::save(&layout, &ext_cfg).expect("save storage.json");
+
+    let ext_store = TrafficStore::open_openwrt(layout).expect("open external store");
+    fill(&ext_store, 3);
+    assert!(ext_store.sync_ram_to_disk().await.expect("sync to ssd"));
+    assert!(ext_cfg.traffic_dir().join("cursor").is_file());
+
+    let parked_mount = root.path().join("mnt/ssd.unmounted");
+    std::fs::rename(&ssd_mount, &parked_mount).expect("simulate unmount");
+    let offline_clear = ext_store
+        .clear_all()
+        .await
+        .expect_err("offline external disk clear must fail honestly");
+    assert!(matches!(offline_clear, TrafficError::MountGuard(_)));
+    assert!(
+        !ssd_mount.exists(),
+        "offline clear must never mkdir on unmounted path"
+    );
+
+    std::fs::rename(&parked_mount, &ssd_mount).expect("remount ssd");
+    ext_store.clear_all().await.expect("online clear succeeds");
+    let after_clear = ext_store
+        .history_merged(0, None, TrafficDimension::Host, true)
+        .await
+        .expect("history after clear");
+    assert!(after_clear.totals.is_empty());
+}

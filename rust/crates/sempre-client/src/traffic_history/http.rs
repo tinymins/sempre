@@ -67,6 +67,11 @@ async fn update_settings(
 async fn clear(State(state): State<Arc<AppState>>) -> Response {
     match state.traffic.clear_all().await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(TrafficError::MountGuard(error)) => api::api_error(
+            StatusCode::CONFLICT,
+            "STORAGE_UNAVAILABLE",
+            error.to_string(),
+        ),
         Err(error) => internal_error(&error),
     }
 }

@@ -38,6 +38,19 @@ export function TrafficCoverageBanner({ persistence, isEmptyTotals }: TrafficCov
         />
       ) : null}
 
+      {persistence.disk_busy_partial ? (
+        <Alert
+          type="warning"
+          showIcon
+          message={zh ? '存储设备正在同步或响应繁忙，本次暂时仅展示内存近期流量' : 'Storage device is busy syncing; temporarily showing recent RAM traffic only'}
+          description={
+            zh
+              ? '历史磁盘分段将在后台同步完成后自动恢复合并展示，无需手动干预。'
+              : 'Historical disk segments will automatically reappear once the current disk I/O finishes.'
+          }
+        />
+      ) : null}
+
       {missing.length > 0 ? (
         <Alert
           type="warning"

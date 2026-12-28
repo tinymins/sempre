@@ -47,6 +47,20 @@ fn metadata_budget(settings: u64, files: usize, unit: u64) -> u64 {
 impl Segments {
     pub(crate) fn open(root: &Path) -> Result<Self, TrafficError> {
         fs::create_dir_all(root)?;
+        Self::open_existing(root)
+    }
+
+    pub(crate) fn open_existing(root: &Path) -> Result<Self, TrafficError> {
+        if !root.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!(
+                    "traffic segment directory {} does not exist",
+                    root.display()
+                ),
+            )
+            .into());
+        }
         let mut store = Self::inspect(root)?;
         store.cleanup()?;
         Ok(store)

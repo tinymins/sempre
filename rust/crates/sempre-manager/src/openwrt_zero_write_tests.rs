@@ -276,3 +276,82 @@ async fn openwrt_unchanged_refresh_skips_persistent_writes_and_gc_retains_rollba
     assert!(!orphan_cache.exists());
     assert!(rollback_rule_path.is_file());
 }
+
+#[cfg(unix)]
+#[test]
+fn non_empty_foreign_directory_and_real_ui_directory_are_never_adopted_or_deleted() {
+    use sempre_state::{
+        MountGuardError, StorageConfig, parse_mountinfo, prepare_and_bind_with_mounts,
+    };
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().expect("temporary directory");
+    let layout = Layout::openwrt_at(root.path());
+
+    for reserved in ["/", "/tmp", "/etc", "/mnt", "/var", "/overlay"] {
+        let mut invalid = StorageConfig::default_for(&layout);
+        invalid.data_dir = reserved.into();
+        assert!(
+            invalid.validate().is_err(),
+            "reserved system root {reserved} must be rejected"
+        );
+    }
+
+    let mount_root = root.path().join("mnt/sda1");
+    fs::create_dir_all(&mount_root).expect("mount root");
+    let mountinfo = format!(
+        "21 1 0:20 / {} rw - overlay overlay rw\n44 21 8:1 / {} rw - ext4 /dev/sda1 rw\n",
+        root.path().display(),
+        mount_root.display()
+    );
+    let mounts = parse_mountinfo(&mountinfo);
+
+    // Selecting the bare mountpoint root itself must be rejected (`ProtectedDirectory`).
+    let mut bare_mount = StorageConfig::default_for(&layout);
+    bare_mount.data_dir = mount_root.display().to_string();
+    assert!(matches!(
+        prepare_and_bind_with_mounts(&layout, &mut bare_mount, false, Some(&mounts)),
+        Err(MountGuardError::ProtectedDirectory(_))
+    ));
+
+    // Selecting an existing non-empty user folder without `.sempre-storage-id` must be rejected
+    // without touching permissions or user files, even if `rebind = true`.
+    let user_folder = mount_root.join("family-photos");
+    fs::create_dir_all(&user_folder).expect("create user folder");
+    fs::set_permissions(&user_folder, fs::Permissions::from_mode(0o755)).expect("0755 mode");
+    let precious = user_folder.join("album.jpg");
+    fs::write(&precious, b"precious-user-data").expect("write user file");
+
+    let mut hijack_cfg = StorageConfig::default_for(&layout);
+    hijack_cfg.data_dir = user_folder.display().to_string();
+    for rebind in [false, true] {
+        assert!(matches!(
+            prepare_and_bind_with_mounts(&layout, &mut hijack_cfg, rebind, Some(&mounts)),
+            Err(MountGuardError::DirectoryNotEmpty(_))
+        ));
+    }
+    assert!(precious.is_file());
+    assert_eq!(
+        fs::metadata(&user_folder)
+            .expect("folder meta")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755,
+        "foreign directory permissions must never be altered to 0700"
+    );
+
+    // `link_dashboard_ui` must never `remove_dir_all` a real directory or delete a regular file.
+    let target_ui = root.path().join("persistent-ui");
+    fs::create_dir_all(&target_ui).expect("target ui");
+    let real_ui_dir = root.path().join("workdir-with-real-ui/ui");
+    fs::create_dir_all(&real_ui_dir).expect("real ui dir");
+    let inside_ui = real_ui_dir.join("keep.txt");
+    fs::write(&inside_ui, b"do-not-delete").expect("write keep.txt");
+
+    assert!(crate::storage::link_dashboard_ui(&target_ui, &real_ui_dir).is_err());
+    assert_eq!(
+        fs::read(&inside_ui).expect("keep.txt must survive"),
+        b"do-not-delete"
+    );
+}

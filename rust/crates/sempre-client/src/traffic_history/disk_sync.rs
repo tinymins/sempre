@@ -1,19 +1,19 @@
 use std::{collections::HashMap, fs, path::PathBuf, sync::Arc, time::Duration};
 
 use chrono::Utc;
-use sempre_state::{Layout, StorageConfig, StorageConfigStore, verify_ready_for_background};
+use sempre_state::{
+    Layout, MountGuardError, StorageConfig, StorageConfigStore, StorageMediaKind,
+    inspect_storage_target, open_verified_background_handle, verify_ready_for_background,
+};
 
 use super::{
     Inner, Totals, TrafficDimension, TrafficError, TrafficHistory, TrafficStore, TrafficTotal,
-    cursor::SourceWatermark,
-    persist_ram_only,
-    persistence_view::{TrafficPersistenceView, build_persistence_view},
-    segments::Segments,
-    summarize,
+    cursor::SourceWatermark, persist_ram_only, persistence_view::build_persistence_view,
+    segments::Segments, summarize,
 };
 use crate::traffic_rotation::{self, TrafficSettings};
 
-const QUERY_DISK_LOCK_TIMEOUT: Duration = Duration::from_millis(500);
+const QUERY_DISK_LOCK_TIMEOUT: Duration = Duration::from_millis(1500);
 
 struct RamSyncContext {
     layout: Layout,
@@ -24,17 +24,26 @@ struct RamSyncContext {
 }
 
 type DiskTotalsSnapshot = (HashMap<String, Totals>, Option<SourceWatermark>, u64);
+type DiskTargetInspection = (Option<(PathBuf, fs::File)>, Option<SourceWatermark>, u64);
 
-fn open_disk_target(
+fn inspect_existing_disk_target(
     layout: &Layout,
     storage_cfg: &StorageConfig,
-) -> Result<(PathBuf, Option<SourceWatermark>, u64), TrafficError> {
-    verify_ready_for_background(layout, storage_cfg)?;
+) -> Result<DiskTargetInspection, TrafficError> {
+    let (inspection, handle) = open_verified_background_handle(layout, storage_cfg)?;
+    if inspection.media_kind == StorageMediaKind::Tmpfs {
+        return Ok((None, None, 0));
+    }
+    let Some(dir_handle) = handle else {
+        return Ok((None, None, 0));
+    };
     let traffic_dir = storage_cfg.traffic_dir();
-    fs::create_dir_all(&traffic_dir)?;
-    let disk = Segments::open(&traffic_dir)?;
+    if !traffic_dir.is_dir() {
+        return Err(MountGuardError::DirectoryMissing(traffic_dir).into());
+    }
+    let disk = Segments::open_existing(&traffic_dir)?;
     Ok((
-        traffic_dir,
+        Some((traffic_dir, dir_handle)),
         disk.source_watermark().cloned(),
         disk.storage_bytes(),
     ))
@@ -47,7 +56,11 @@ fn read_disk_totals_blocking(
     until: Option<i64>,
     dimension: TrafficDimension,
 ) -> Result<Option<DiskTotalsSnapshot>, TrafficError> {
-    if verify_ready_for_background(layout, storage_cfg).is_err() {
+    let Ok((inspection, _held_handle)) = open_verified_background_handle(layout, storage_cfg)
+    else {
+        return Ok(None);
+    };
+    if inspection.media_kind == StorageMediaKind::Tmpfs {
         return Ok(None);
     }
     let traffic_dir = storage_cfg.traffic_dir();
@@ -143,27 +156,32 @@ impl TrafficStore {
                 ow.last_disk_watermark = None;
                 ow.disk_bytes = 0;
             }
-            ow.last_error = verify_ready_for_background(&ow.layout, next)
-                .err()
-                .map(|e| e.to_string());
+            let media = inspect_storage_target(&ow.layout, next).media_kind;
+            ow.last_error = if media == StorageMediaKind::Tmpfs {
+                None
+            } else {
+                verify_ready_for_background(&ow.layout, next)
+                    .err()
+                    .map(|e| e.to_string())
+            };
         }
         self.schedule_notify.notify_waiters();
     }
 
-    pub(crate) fn persistence_info(&self) -> Option<TrafficPersistenceView> {
+    pub(crate) fn persistence_info(&self) -> Option<super::TrafficPersistenceView> {
         let mut guard = self.lock().ok()?;
         build_persistence_view(guard.ready().ok()?)
     }
 
     pub(crate) fn disk_save_interval(&self) -> Option<Duration> {
         let mut guard = self.lock().ok()?;
-        let secs = guard
-            .ready()
-            .ok()?
-            .openwrt
-            .as_ref()?
-            .storage_config
-            .stats_save_interval_seconds;
+        let ow = guard.ready().ok()?.openwrt.as_ref()?;
+        if inspect_storage_target(&ow.layout, &ow.storage_config).media_kind
+            == StorageMediaKind::Tmpfs
+        {
+            return None;
+        }
+        let secs = ow.storage_config.stats_save_interval_seconds;
         (secs > 0).then(|| Duration::from_secs(secs))
     }
 
@@ -171,10 +189,10 @@ impl TrafficStore {
         self.lock()
             .ok()
             .and_then(|mut g| {
-                g.ready()
-                    .ok()
-                    .and_then(|i| i.openwrt.as_ref())
-                    .map(|ow| ow.storage_config.save_stats_on_shutdown)
+                let ow = g.ready().ok()?.openwrt.as_ref()?;
+                let is_tmpfs = inspect_storage_target(&ow.layout, &ow.storage_config).media_kind
+                    == StorageMediaKind::Tmpfs;
+                Some(!is_tmpfs && ow.storage_config.save_stats_on_shutdown)
             })
             .unwrap_or(false)
     }
@@ -212,6 +230,12 @@ impl TrafficStore {
             let Some(ow) = inner.openwrt.as_ref() else {
                 return Ok(None);
             };
+            // In `Tmpfs` RAM mode, keep only the single 4 MiB RAM store without a second tmpfs copy.
+            if inspect_storage_target(&ow.layout, &ow.storage_config).media_kind
+                == StorageMediaKind::Tmpfs
+            {
+                return Ok(None);
+            }
             Ok(Some(RamSyncContext {
                 layout: ow.layout.clone(),
                 storage_cfg: ow.storage_config.clone(),
@@ -232,15 +256,21 @@ impl TrafficStore {
 
         let layout = ctx.layout.clone();
         let storage_cfg = ctx.storage_cfg.clone();
-        let opened =
-            tokio::task::spawn_blocking(move || open_disk_target(&layout, &storage_cfg)).await?;
-        let (traffic_dir, disk_wm, current_disk_bytes) = match opened {
+        let opened = tokio::task::spawn_blocking(move || {
+            inspect_existing_disk_target(&layout, &storage_cfg)
+        })
+        .await?;
+        let (target_opt, disk_wm, current_disk_bytes) = match opened {
             Ok(tuple) => tuple,
             Err(err) => {
                 self.record_sync_error(err.to_string()).await;
                 return Err(err);
             }
         };
+        let Some((_traffic_dir, initial_handle)) = target_opt else {
+            return Ok(false);
+        };
+        drop(initial_handle);
 
         if ctx.tail_wm.is_none() || disk_wm == ctx.tail_wm {
             self.blocking(move |s| {
@@ -276,8 +306,14 @@ impl TrafficStore {
             .or(ctx.settings.max_bytes);
         let settings = ctx.settings;
         let settings_len = ctx.settings_len;
+        let write_layout = ctx.layout;
+        let write_cfg = ctx.storage_cfg;
         let written = tokio::task::spawn_blocking(move || {
-            let mut disk = Segments::open(&traffic_dir)?;
+            // Re-verify and hold the open directory fd throughout the entire write without mkdir.
+            let (_inspection, _held_dir) =
+                open_verified_background_handle(&write_layout, &write_cfg)?;
+            let traffic_dir = write_cfg.traffic_dir();
+            let mut disk = Segments::open_existing(&traffic_dir)?;
             let cutoff = traffic_rotation::storage_cutoff(&settings, now).unwrap_or(i64::MIN);
             disk.persist_with_watermark(&rows, cutoff, limit, settings_len, Some(target_wm))?;
             disk.sync_publication()?;
@@ -319,6 +355,7 @@ impl TrafficStore {
         let disk_guard = tokio::time::timeout(QUERY_DISK_LOCK_TIMEOUT, self.disk_lock.lock())
             .await
             .ok();
+        let lock_timed_out = disk_guard.is_none();
 
         let disk_snapshot = if disk_guard.is_some() {
             let cfg_opt = self
@@ -364,51 +401,69 @@ impl TrafficStore {
             } else {
                 since
             };
-            match disk_snapshot {
+            let mut history = match disk_snapshot {
                 Some(snapshot) => {
-                    merge_ram_with_disk(inner, snapshot, base_since, until, dimension, now)
+                    merge_ram_with_disk(inner, snapshot, base_since, until, dimension, now)?
                 }
-                None => summarize(inner, base_since, until, dimension, now),
+                None => summarize(inner, base_since, until, dimension, now)?,
+            };
+            if lock_timed_out
+                && let Some(view) = history.persistence.as_mut()
+                && view.media_kind != StorageMediaKind::Tmpfs
+                && view.storage_error.is_none()
+            {
+                view.disk_busy_partial = true;
             }
+            Ok(history)
         })
         .await
     }
 
     pub(crate) async fn clear_all(self: &Arc<Self>) -> Result<(), TrafficError> {
         let _disk_guard = self.disk_lock.lock().await;
-        let disk_target = self
+        let openwrt_target = self
             .blocking(|store| {
                 let mut state = store.lock()?;
                 let inner = state.ready()?;
-                let result = inner.segments.clear();
-                if inner.segments.empty() {
-                    inner.pending.clear();
-                }
-                let target = if let Some(ow) = inner.openwrt.as_mut() {
-                    ow.missing_ranges.clear();
-                    ow.last_disk_watermark = None;
-                    ow.disk_bytes = 0;
-                    Some((ow.layout.clone(), ow.storage_config.clone()))
-                } else {
-                    None
-                };
-                result?;
-                Ok(target)
+                Ok(inner
+                    .openwrt
+                    .as_ref()
+                    .map(|ow| (ow.layout.clone(), ow.storage_config.clone())))
             })
             .await?;
 
-        if let Some((layout, storage_cfg)) = disk_target {
+        if let Some((layout, storage_cfg)) = openwrt_target {
             tokio::task::spawn_blocking(move || {
-                if verify_ready_for_background(&layout, &storage_cfg).is_ok() {
-                    let traffic_dir = storage_cfg.traffic_dir();
-                    if traffic_dir.join("cursor").is_file() {
-                        Segments::open(&traffic_dir)?.clear()?;
-                    }
+                if inspect_storage_target(&layout, &storage_cfg).media_kind
+                    == StorageMediaKind::Tmpfs
+                {
+                    return Ok::<_, TrafficError>(());
                 }
-                Ok::<_, TrafficError>(())
+                let (_inspection, _held_dir) =
+                    open_verified_background_handle(&layout, &storage_cfg)?;
+                let traffic_dir = storage_cfg.traffic_dir();
+                if traffic_dir.join("cursor").is_file() {
+                    Segments::open_existing(&traffic_dir)?.clear()?;
+                }
+                Ok(())
             })
             .await??;
         }
-        Ok(())
+
+        self.blocking(|store| {
+            let mut state = store.lock()?;
+            let inner = state.ready()?;
+            let result = inner.segments.clear();
+            if inner.segments.empty() {
+                inner.pending.clear();
+            }
+            if let Some(ow) = inner.openwrt.as_mut() {
+                ow.missing_ranges.clear();
+                ow.last_disk_watermark = None;
+                ow.disk_bytes = 0;
+            }
+            result
+        })
+        .await
     }
 }

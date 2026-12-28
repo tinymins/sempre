@@ -10,7 +10,8 @@ use std::{
 
 use sempre_state::{
     Layout, MountGuardError, STORAGE_SCHEMA, StorageConfig, StorageConfigStore, StorageInspection,
-    inspect_storage_target, prepare_and_bind, verify_ready_for_background,
+    StorageMediaKind, inspect_storage_target, open_verified_background_handle, prepare_and_bind,
+    verify_ready_for_background,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -31,6 +32,7 @@ struct RuntimeStorageState {
     degraded: bool,
     degraded_reason: Option<String>,
     effective_workdir: Option<PathBuf>,
+    cache_inspected: bool,
     effective_cache_path: Option<PathBuf>,
     remote_cache_path_override: Option<String>,
 }
@@ -42,6 +44,7 @@ pub struct CoreStorageStatus {
     pub core_degraded: bool,
     pub core_degraded_reason: Option<String>,
     pub effective_core_workdir: PathBuf,
+    pub core_cache_enabled: Option<bool>,
     pub effective_core_cache_path: Option<PathBuf>,
     pub core_cache_bytes: u64,
     pub remote_cache_path_override: Option<String>,
@@ -72,9 +75,15 @@ impl<R: VersionRunner> Manager<R> {
                 layout.core_data.join("sing-box")
             }
         });
-        let effective_core_cache_path = runtime_state
-            .effective_cache_path
-            .or_else(|| Some(effective_core_workdir.join("cache.db")));
+        let (core_cache_enabled, effective_core_cache_path) = if runtime_state.cache_inspected {
+            (
+                Some(runtime_state.effective_cache_path.is_some()),
+                runtime_state.effective_cache_path,
+            )
+        } else {
+            let candidate = effective_core_workdir.join("cache.db");
+            (None, candidate.is_file().then_some(candidate))
+        };
         let core_cache_bytes = effective_core_cache_path
             .as_deref()
             .and_then(|path| fs::metadata(path).ok())
@@ -86,6 +95,7 @@ impl<R: VersionRunner> Manager<R> {
             core_degraded: runtime_state.degraded,
             core_degraded_reason: runtime_state.degraded_reason,
             effective_core_workdir,
+            core_cache_enabled,
             effective_core_cache_path,
             core_cache_bytes,
             remote_cache_path_override: runtime_state.remote_cache_path_override,
@@ -155,11 +165,12 @@ impl<R: VersionRunner> Manager<R> {
             .lock()
             .is_ok_and(|guard| guard.degraded);
 
-        let workdir = if already_degraded {
-            degraded_core_workdir(layout)
+        let degraded_dir = degraded_core_workdir(layout);
+        let (workdir, is_volatile_workdir) = if already_degraded {
+            (degraded_dir.clone(), true)
         } else {
             match self.wait_for_configured_core_storage(first_prepare).await {
-                Ok(dir) => dir,
+                Ok((dir, media)) => (dir, media == StorageMediaKind::Tmpfs),
                 Err(reason) => {
                     if let Ok(mut guard) = self.storage_runtime.state.lock() {
                         guard.degraded = true;
@@ -168,27 +179,49 @@ impl<R: VersionRunner> Manager<R> {
                     self.log_supervisor(&format!(
                         "configured storage unavailable ({reason}); isolating sing-box in degraded tmpfs workdir"
                     ));
-                    degraded_core_workdir(layout)
+                    (degraded_dir.clone(), true)
                 }
             }
         };
 
-        fs::create_dir_all(&workdir)
-            .map_err(|error| ManagerError::io("create core working directory", error))?;
-        if workdir != persistent_dashboard_root {
-            link_dashboard_ui(&persistent_dashboard_root.join("ui"), &workdir.join("ui"))?;
+        let final_workdir = if is_volatile_workdir {
+            fs::create_dir_all(&workdir).map_err(|error| {
+                ManagerError::io("create volatile core working directory", error)
+            })?;
+            workdir
+        } else if workdir.is_dir() {
+            workdir
+        } else {
+            if let Ok(mut guard) = self.storage_runtime.state.lock() {
+                guard.degraded = true;
+                guard.degraded_reason = Some(format!(
+                    "core working directory {} is missing",
+                    workdir.display()
+                ));
+            }
+            fs::create_dir_all(&degraded_dir).map_err(|error| {
+                ManagerError::io("create degraded core working directory", error)
+            })?;
+            degraded_dir
+        };
+
+        if final_workdir != persistent_dashboard_root {
+            link_dashboard_ui(
+                &persistent_dashboard_root.join("ui"),
+                &final_workdir.join("ui"),
+            )?;
         }
-        Ok(workdir)
+        Ok(final_workdir)
     }
 
     async fn wait_for_configured_core_storage(
         &self,
         allow_boot_wait: bool,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<(PathBuf, StorageMediaKind), String> {
         let layout = self.store.layout();
         let config = StorageConfigStore::read(layout).map_err(|err| err.to_string())?;
-        match verify_ready_for_background(layout, &config) {
-            Ok(_) => return Ok(config.sing_box_dir()),
+        match open_verified_background_handle(layout, &config) {
+            Ok((inspection, _handle)) => return Ok((config.sing_box_dir(), inspection.media_kind)),
             Err(MountGuardError::Unmounted(_)) if allow_boot_wait => {}
             Err(err) => return Err(err.to_string()),
         }
@@ -202,15 +235,17 @@ impl<R: VersionRunner> Manager<R> {
                 }
             }
             let latest = StorageConfigStore::read(layout).map_err(|err| err.to_string())?;
-            match verify_ready_for_background(layout, &latest) {
-                Ok(_) => return Ok(latest.sing_box_dir()),
+            match open_verified_background_handle(layout, &latest) {
+                Ok((inspection, _handle)) => {
+                    return Ok((latest.sing_box_dir(), inspection.media_kind));
+                }
                 Err(MountGuardError::Unmounted(_)) => {}
                 Err(err) => return Err(err.to_string()),
             }
         }
         let final_cfg = StorageConfigStore::read(layout).map_err(|err| err.to_string())?;
         verify_ready_for_background(layout, &final_cfg)
-            .map(|_| final_cfg.sing_box_dir())
+            .map(|inspection| (final_cfg.sing_box_dir(), inspection.media_kind))
             .map_err(|err| err.to_string())
     }
 
@@ -218,6 +253,7 @@ impl<R: VersionRunner> Manager<R> {
         let (cache_path, remote_override) = inspect_runtime_cache_file(workdir, runtime_config);
         if let Ok(mut guard) = self.storage_runtime.state.lock() {
             guard.effective_workdir = Some(workdir.to_path_buf());
+            guard.cache_inspected = true;
             guard.effective_cache_path = cache_path;
             guard.remote_cache_path_override = remote_override;
         }
@@ -272,19 +308,21 @@ fn inspect_runtime_cache_file(
     }
 }
 
-fn link_dashboard_ui(target_ui: &Path, workdir_ui: &Path) -> Result<(), ManagerError> {
+pub(crate) fn link_dashboard_ui(target_ui: &Path, workdir_ui: &Path) -> Result<(), ManagerError> {
     #[cfg(unix)]
     if fs::read_link(workdir_ui).ok().as_deref() == Some(target_ui) {
         return Ok(());
     }
     match fs::symlink_metadata(workdir_ui) {
-        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
-            fs::remove_dir_all(workdir_ui)
-                .map_err(|error| ManagerError::io("replace core ui directory", error))?;
-        }
-        Ok(_) => {
+        Ok(meta) if meta.file_type().is_symlink() => {
             fs::remove_file(workdir_ui)
                 .map_err(|error| ManagerError::io("replace core ui symlink", error))?;
+        }
+        Ok(_) => {
+            return Err(ManagerError::InvalidOperation(format!(
+                "refusing to delete existing non-symlink path {}",
+                workdir_ui.display()
+            )));
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(ManagerError::io("inspect core ui symlink", err)),

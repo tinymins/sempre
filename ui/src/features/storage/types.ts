@@ -33,6 +33,7 @@ export interface StorageApiResponse {
   core_degraded: boolean
   core_degraded_reason: string | null
   effective_core_workdir: string
+  core_cache_enabled?: boolean | null
   effective_core_cache_path: string | null
   core_cache_bytes: number
   remote_cache_path_override: string | null

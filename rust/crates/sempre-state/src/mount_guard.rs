@@ -11,8 +11,12 @@ use thiserror::Error;
 
 use crate::{
     Layout, StorageConfig,
-    mountinfo::{MountEntry, classify_fstype, covering_mount, read_system_mounts},
-    storage_config::volatile_root,
+    mountinfo::{
+        MountEntry, available_space_near, classify_fstype, covering_mount,
+        fd_shares_device_with_system, host_prefix, is_real_root_openwrt, is_system_flash_path,
+        read_system_mounts, shares_device_with_system,
+    },
+    storage_config::{is_reserved_system_directory, volatile_root},
     write_atomic,
 };
 
@@ -53,6 +57,14 @@ pub enum MountGuardError {
     Unmounted(PathBuf),
     #[error("storage directory {0} does not exist on mounted media")]
     DirectoryMissing(PathBuf),
+    #[error(
+        "refusing to use system or mount-root directory {0} directly; choose a dedicated subdirectory"
+    )]
+    ProtectedDirectory(PathBuf),
+    #[error(
+        "directory {0} already contains non-Sempre files; choose an empty directory or an existing Sempre storage directory"
+    )]
+    DirectoryNotEmpty(PathBuf),
     #[error(
         "storage device mismatch at {path} (expected {expected}, found {found}); confirm rebind to continue"
     )]
@@ -171,10 +183,14 @@ pub fn prepare_and_bind_with_mounts(
     mounts: Option<&[MountEntry]>,
 ) -> Result<StorageInspection, MountGuardError> {
     let initial = inspect_storage_target_with_mounts(layout, config, mounts);
+    if is_protected_target(layout, &initial.data_dir, initial.mount_point.as_deref()) {
+        return Err(MountGuardError::ProtectedDirectory(initial.data_dir));
+    }
     if initial.health == StorageHealth::Unmounted {
         return Err(MountGuardError::Unmounted(initial.data_dir));
     }
     if initial.media_kind == StorageMediaKind::Tmpfs {
+        ensure_directory_adoptable(&initial.data_dir, true)?;
         config.bound_store_id = None;
         create_storage_subdirs(&initial.data_dir)?;
         return Ok(inspect_storage_target_with_mounts(layout, config, mounts));
@@ -201,6 +217,9 @@ pub fn prepare_and_bind_with_mounts(
                 });
             }
         }
+    }
+    if existing_id.is_none() {
+        ensure_directory_adoptable(&initial.data_dir, false)?;
     }
 
     create_storage_subdirs(&initial.data_dir)?;
@@ -257,6 +276,105 @@ pub fn verify_ready_for_background_with_mounts(
             })
         }
     }
+}
+
+/// Opens and holds a verified directory handle on persistent storage without ever creating directories.
+pub fn open_verified_background_handle(
+    layout: &Layout,
+    config: &StorageConfig,
+) -> Result<(StorageInspection, Option<fs::File>), MountGuardError> {
+    let inspection = verify_ready_for_background(layout, config)?;
+    if inspection.media_kind == StorageMediaKind::Tmpfs {
+        return Ok((inspection, None));
+    }
+    let handle = fs::File::open(&inspection.data_dir).map_err(|source| {
+        if source.kind() == io::ErrorKind::NotFound {
+            MountGuardError::DirectoryMissing(inspection.data_dir.clone())
+        } else {
+            MountGuardError::Io {
+                path: inspection.data_dir.clone(),
+                source,
+            }
+        }
+    })?;
+    let prefix = host_prefix(layout);
+    if is_real_root_openwrt(layout)
+        && inspection.media_kind == StorageMediaKind::ExternalDisk
+        && fd_shares_device_with_system(layout, &prefix, &handle)
+    {
+        return Err(MountGuardError::Unmounted(inspection.data_dir));
+    }
+    if let Some(expected) = config.bound_store_id.as_deref() {
+        let found = read_store_id(&inspection.data_dir).unwrap_or_else(|| "<missing>".into());
+        if found != expected {
+            return Err(MountGuardError::StoreIdMismatch {
+                path: inspection.data_dir,
+                expected: expected.to_owned(),
+                found,
+            });
+        }
+    }
+    Ok((inspection, Some(handle)))
+}
+
+fn is_protected_target(layout: &Layout, target: &Path, mount_point: Option<&Path>) -> bool {
+    if is_reserved_system_directory(target)
+        || target == layout.home
+        || target == volatile_root(layout)
+    {
+        return true;
+    }
+    if mount_point.is_some_and(|mp| mp == target) {
+        return true;
+    }
+    let prefix = host_prefix(layout);
+    [
+        prefix.as_path(),
+        &prefix.join("tmp"),
+        &prefix.join("var"),
+        &prefix.join("etc"),
+        &prefix.join("overlay"),
+        &prefix.join("rom"),
+        &prefix.join("mnt"),
+        &prefix.join("media"),
+    ]
+    .contains(&target)
+}
+
+fn ensure_directory_adoptable(
+    target: &Path,
+    allow_sempre_tmpfs_subdirs: bool,
+) -> Result<(), MountGuardError> {
+    let meta = match fs::symlink_metadata(target) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(MountGuardError::Io {
+                path: target.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(MountGuardError::DirectoryNotEmpty(target.to_path_buf()));
+    }
+    let entries = fs::read_dir(target).map_err(|source| MountGuardError::Io {
+        path: target.to_path_buf(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| MountGuardError::Io {
+            path: target.to_path_buf(),
+            source,
+        })?;
+        let name = entry.file_name();
+        let allowed = allow_sempre_tmpfs_subdirs
+            && matches!(name.to_str(), Some("traffic" | "sing-box" | STORE_ID_FILE));
+        if !allowed {
+            return Err(MountGuardError::DirectoryNotEmpty(target.to_path_buf()));
+        }
+    }
+    Ok(())
 }
 
 fn create_storage_subdirs(data_dir: &Path) -> Result<(), MountGuardError> {
@@ -355,67 +473,6 @@ fn external_target_is_mounted(
     // In isolated prefix layouts (`Layout::openwrt_at(tempdir)`), the mountpoint parent
     // (such as `<prefix>/mnt/ssd`) must already exist before `<prefix>/mnt/ssd/sempre` is mounted.
     target.parent().is_some_and(Path::is_dir)
-}
-
-#[cfg(unix)]
-fn shares_device_with_system(layout: &Layout, prefix: &Path, target: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    let Some(target_dev) = deepest_existing_ancestor(target)
-        .and_then(|ancestor| fs::metadata(ancestor).ok())
-        .map(|meta| meta.dev())
-    else {
-        return true;
-    };
-    [
-        prefix,
-        &layout.home,
-        &prefix.join("overlay"),
-        &prefix.join("rom"),
-    ]
-    .into_iter()
-    .filter_map(|sys| fs::metadata(sys).ok().map(|meta| meta.dev()))
-    .any(|sys_dev| sys_dev == target_dev)
-}
-
-#[cfg(not(unix))]
-fn shares_device_with_system(_layout: &Layout, _prefix: &Path, _target: &Path) -> bool {
-    false
-}
-
-fn deepest_existing_ancestor(mut path: &Path) -> Option<&Path> {
-    loop {
-        if path.exists() {
-            return Some(path);
-        }
-        path = path.parent()?;
-    }
-}
-
-fn available_space_near(target: &Path) -> Option<u64> {
-    let ancestor = deepest_existing_ancestor(target)?;
-    fs2::available_space(ancestor).ok()
-}
-
-fn is_system_flash_path(layout: &Layout, prefix: &Path, target: &Path) -> bool {
-    target.starts_with(&layout.home)
-        || target.starts_with(prefix.join("etc"))
-        || target.starts_with(prefix.join("overlay"))
-        || target.starts_with(prefix.join("rom"))
-}
-
-fn is_real_root_openwrt(layout: &Layout) -> bool {
-    layout.openwrt && layout.home == Path::new("/etc/sempre")
-}
-
-fn host_prefix(layout: &Layout) -> PathBuf {
-    if layout.openwrt
-        && let Some(etc) = layout.home.parent()
-        && etc.file_name().and_then(|n| n.to_str()) == Some("etc")
-        && let Some(prefix) = etc.parent()
-    {
-        return prefix.to_path_buf();
-    }
-    PathBuf::from("/")
 }
 
 fn read_store_id(data_dir: &Path) -> Option<String> {

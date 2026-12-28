@@ -36,6 +36,7 @@ struct StorageApiResponse {
     core_degraded: bool,
     core_degraded_reason: Option<String>,
     effective_core_workdir: String,
+    core_cache_enabled: Option<bool>,
     effective_core_cache_path: Option<String>,
     core_cache_bytes: u64,
     remote_cache_path_override: Option<String>,
@@ -55,6 +56,7 @@ fn build_response(
         core_degraded: core.core_degraded,
         core_degraded_reason: core.core_degraded_reason,
         effective_core_workdir: core.effective_core_workdir.display().to_string(),
+        core_cache_enabled: core.core_cache_enabled,
         effective_core_cache_path: core
             .effective_core_cache_path
             .map(|path| path.display().to_string()),
@@ -156,6 +158,16 @@ fn map_mount_error(error: &MountGuardError) -> Response {
         MountGuardError::DirectoryMissing(_) => api_error(
             StatusCode::CONFLICT,
             "STORAGE_DIRECTORY_MISSING",
+            error.to_string(),
+        ),
+        MountGuardError::ProtectedDirectory(_) => api_error(
+            StatusCode::BAD_REQUEST,
+            "STORAGE_PROTECTED_DIRECTORY",
+            error.to_string(),
+        ),
+        MountGuardError::DirectoryNotEmpty(_) => api_error(
+            StatusCode::CONFLICT,
+            "STORAGE_DIRECTORY_NOT_EMPTY",
             error.to_string(),
         ),
         MountGuardError::Io { .. } => api_error(

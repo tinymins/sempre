@@ -202,5 +202,26 @@ describe('StorageSettingsPanel and TrafficCoverageBanner', () => {
     expect(screen.queryByText('持久化存储不可用，已暂停向目标磁盘写入')).toBeNull()
     expect(screen.queryByText('部分历史区间因达到内存缓存上限已丢弃未落盘明细')).toBeNull()
     expect(screen.getByText(/当前所选时段无流量记录/)).toBeTruthy()
+
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <I18nProvider>
+          <SessionProvider>
+            <AcmeContentBoundary>
+              <TrafficCoverageBanner
+                persistence={{
+                  ...basePersistence,
+                  storage_error: null,
+                  disk_busy_partial: true,
+                  missing_ranges: [],
+                }}
+                isEmptyTotals={false}
+              />
+            </AcmeContentBoundary>
+          </SessionProvider>
+        </I18nProvider>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByText(/存储设备正在同步或响应繁忙/)).toBeTruthy()
   })
 })

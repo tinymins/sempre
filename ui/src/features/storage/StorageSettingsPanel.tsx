@@ -80,7 +80,9 @@ export function StorageSettingsPanel() {
       toast.success(
         result.flushed
           ? zh ? '已将最新统计增量落盘' : 'Incremental traffic statistics saved to disk'
-          : zh ? '无新增统计数据，已跳过写盘' : 'No new statistics; skipped disk write',
+          : data.inspection.media_kind === 'tmpfs'
+            ? zh ? '当前为内存模式，仅维护单份内存统计无需落盘' : 'Running in tmpfs RAM mode; single RAM store requires no disk flush'
+            : zh ? '无新增统计数据，已跳过写盘' : 'No new statistics; skipped disk write',
       )
     },
     onError: (error) => toast.error(error.message),
@@ -122,6 +124,12 @@ export function StorageSettingsPanel() {
     { value: UNLIMITED_DISK, label: zh ? '不限' : 'Unlimited' },
   ]
 
+  const cacheLocationLabel =
+    data.core_cache_enabled === false
+      ? zh ? '当前配置未启用 (cache_file.enabled = false)' : 'Disabled in active config (cache_file.enabled = false)'
+      : data.effective_core_cache_path ?? `${draft.data_dir}/sing-box/cache.db`
+  const isTmpfsMode = data.inspection.media_kind === 'tmpfs'
+
   const strategyRows: StrategyRow[] = [
     {
       key: 'config',
@@ -144,14 +152,16 @@ export function StorageSettingsPanel() {
     {
       key: 'traffic',
       category: zh ? '流量历史统计' : 'Traffic statistics',
-      location: `${draft.data_dir}/traffic`,
-      strategy: zh ? '内存实时聚合 + 按“统计数据保存间隔”增量追加，无新增零写盘' : 'Aggregated in RAM + incremental append on save interval; zero idle writes',
+      location: isTmpfsMode ? '/tmp/sempre/run/traffic-history' : `${draft.data_dir}/traffic`,
+      strategy: isTmpfsMode
+        ? zh ? '内存模式仅维护单份 RAM 分段（受流量内存缓存上限约束），不重复拷贝' : 'Single tmpfs RAM store bounded by RAM buffer limit; no duplicate copy'
+        : zh ? '内存实时聚合 + 按“统计数据保存间隔”增量追加，无新增零写盘' : 'Aggregated in RAM + incremental append on save interval; zero idle writes',
     },
     {
       key: 'cachedb',
       category: zh ? 'sing-box cache.db（节点/FakeIP）' : 'sing-box cache.db (outbound/FakeIP)',
-      location: data.effective_core_cache_path ?? `${draft.data_dir}/sing-box/cache.db`,
-      strategy: zh ? '由核心工作目录 (-D) 直接维护，不做定时整文件拷贝或微重启' : 'Maintained directly via sing-box -D workdir without periodic copies or restarts',
+      location: cacheLocationLabel,
+      strategy: zh ? '由核心工作目录 (-D) 直接维护，写入频率由 sing-box 控制，不受统计保存间隔节流' : 'Maintained directly via sing-box -D workdir; write rate is owned by sing-box',
     },
     {
       key: 'dashboard',
@@ -183,7 +193,7 @@ export function StorageSettingsPanel() {
           type="warning"
           showIcon
           message={zh ? '当前目录位于路由器系统闪存（overlay），长期写入会损耗板载闪存寿命' : 'Directory is on router system flash (overlay); frequent writes wear onboard flash'}
-          description={zh ? '建议使用默认 /tmp/sempre/data 内存模式或已挂载的外接 USB/SSD 路径。' : 'Prefer /tmp/sempre/data (RAM) or a mounted external USB/SSD drive.'}
+          description={zh ? '注意：sing-box 的 cache.db（含 FakeIP 映射）会在该目录下由核心直接读写，不受统计保存间隔节流。建议使用默认 /tmp/sempre/data 内存模式或外接 USB/SSD。' : 'Note: sing-box writes cache.db (including FakeIP) directly at its own pace, independent of the statistics save interval. Prefer /tmp/sempre/data (RAM) or external USB/SSD.'}
         />
       ) : null}
 
@@ -236,7 +246,7 @@ export function StorageSettingsPanel() {
             { label: zh ? '存储介质' : 'Detected media', children: <span className="flex items-center gap-2">{mediaTag(data.inspection.media_kind, zh)}{data.inspection.filesystem ? <span className="font-mono text-xs text-[var(--muted)]">{data.inspection.filesystem}</span> : null}</span> },
             { label: zh ? '可用空间' : 'Available space', children: data.inspection.available_bytes != null ? formatBytes(data.inspection.available_bytes) : '—' },
             { label: zh ? '实际核心工作目录 (-D)' : 'Effective core workdir (-D)', children: <span className="font-mono text-xs break-all">{data.effective_core_workdir}</span> },
-            { label: zh ? 'cache.db 大小' : 'cache.db size', children: formatBytes(data.core_cache_bytes) },
+            { label: zh ? 'cache.db 状态' : 'cache.db status', children: data.core_cache_enabled === false ? (zh ? '未启用' : 'Disabled') : formatBytes(data.core_cache_bytes) },
             { label: zh ? '流量内存缓冲 / 待落盘' : 'Traffic RAM / unsynced', children: data.traffic_persistence ? `${formatBytes(data.traffic_persistence.ram_bytes)} / ${formatBytes(data.traffic_persistence.unsynced_bytes)}` : '—' },
             { label: zh ? '流量已落盘占用' : 'Traffic disk usage', children: data.traffic_persistence ? formatBytes(data.traffic_persistence.disk_bytes) : '—' },
           ]}

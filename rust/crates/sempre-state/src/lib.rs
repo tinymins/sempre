@@ -26,8 +26,8 @@ pub use model::{
 };
 pub use mount_guard::{
     MountGuardError, STORE_ID_FILE, StorageHealth, StorageInspection, StorageMediaKind,
-    inspect_storage_target, inspect_storage_target_with_mounts, prepare_and_bind,
-    prepare_and_bind_with_mounts, verify_ready_for_background,
+    inspect_storage_target, inspect_storage_target_with_mounts, open_verified_background_handle,
+    prepare_and_bind, prepare_and_bind_with_mounts, verify_ready_for_background,
     verify_ready_for_background_with_mounts,
 };
 pub use mountinfo::{MountEntry, parse_mountinfo, read_system_mounts};

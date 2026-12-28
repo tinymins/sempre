@@ -20,6 +20,7 @@ export interface TrafficPersistenceView {
   save_on_shutdown: boolean
   last_saved_at: number | null
   storage_error: string | null
+  disk_busy_partial?: boolean
   missing_ranges: TrafficMissingRange[]
 }
 

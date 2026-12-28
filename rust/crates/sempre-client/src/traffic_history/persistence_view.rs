@@ -28,7 +28,14 @@ pub(crate) struct TrafficPersistenceView {
     pub(crate) save_on_shutdown: bool,
     pub(crate) last_saved_at: Option<i64>,
     pub(crate) storage_error: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) disk_busy_partial: bool,
     pub(crate) missing_ranges: Vec<TrafficMissingRange>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 pub(super) struct OpenwrtRuntime {
@@ -99,24 +106,38 @@ impl OpenwrtRuntime {
 pub(super) fn build_persistence_view(inner: &Inner) -> Option<TrafficPersistenceView> {
     let ow = inner.openwrt.as_ref()?;
     let inspection = inspect_storage_target(&ow.layout, &ow.storage_config);
-    let health_err = verify_ready_for_background(&ow.layout, &ow.storage_config)
-        .err()
-        .map(|err| err.to_string());
-    let unsynced_bytes = inner
-        .segments
-        .unsynced_bytes(ow.last_disk_watermark.as_ref());
+    let is_tmpfs = inspection.media_kind == StorageMediaKind::Tmpfs;
+    let health_err = if is_tmpfs {
+        None
+    } else {
+        verify_ready_for_background(&ow.layout, &ow.storage_config)
+            .err()
+            .map(|err| err.to_string())
+    };
+    let unsynced_bytes = if is_tmpfs {
+        0
+    } else {
+        inner
+            .segments
+            .unsynced_bytes(ow.last_disk_watermark.as_ref())
+    };
     Some(TrafficPersistenceView {
         media_kind: inspection.media_kind,
         data_dir: ow.storage_config.data_dir.clone(),
         ram_bytes: inner.segments.storage_bytes(),
         ram_max_bytes: ow.storage_config.traffic_memory_max_bytes,
-        disk_bytes: ow.disk_bytes,
-        disk_max_bytes: ow.storage_config.traffic_disk_max_bytes,
+        disk_bytes: if is_tmpfs { 0 } else { ow.disk_bytes },
+        disk_max_bytes: if is_tmpfs {
+            None
+        } else {
+            ow.storage_config.traffic_disk_max_bytes
+        },
         unsynced_bytes,
         save_interval_seconds: ow.storage_config.stats_save_interval_seconds,
         save_on_shutdown: ow.storage_config.save_stats_on_shutdown,
         last_saved_at: ow.last_saved_at,
         storage_error: health_err.or_else(|| ow.last_error.clone()),
+        disk_busy_partial: false,
         missing_ranges: ow.missing_ranges.clone(),
     })
 }

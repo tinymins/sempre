@@ -117,9 +117,10 @@ impl StorageConfig {
             ));
         }
         let path = Path::new(trimmed);
-        if !path.is_absolute() || path == Path::new("/") {
+        if !path.is_absolute() || is_reserved_system_directory(path) {
             return Err(StorageConfigError::Invalid(
-                "data_dir must be an absolute directory path other than /".into(),
+                "data_dir must be a dedicated absolute subdirectory, not a system root directory"
+                    .into(),
             ));
         }
         if path
@@ -202,4 +203,17 @@ impl StorageConfigStore {
 
 pub(crate) fn volatile_root(layout: &Layout) -> &Path {
     layout.runtime.parent().unwrap_or(&layout.runtime)
+}
+
+pub(crate) fn is_reserved_system_directory(path: &Path) -> bool {
+    const RESERVED: &[&str] = &[
+        "/", "/bin", "/dev", "/etc", "/lib", "/media", "/mnt", "/overlay", "/proc", "/rom",
+        "/root", "/sbin", "/sys", "/tmp", "/usr", "/var",
+    ];
+    let normalized = path.to_str().map(|s| s.trim_end_matches('/'));
+    match normalized {
+        Some("" | "/") => true,
+        Some(candidate) => RESERVED.contains(&candidate),
+        None => false,
+    }
 }

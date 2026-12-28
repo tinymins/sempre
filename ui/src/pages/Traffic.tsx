@@ -43,6 +43,7 @@ export function Traffic() {
   const clear = useMutation({
     mutationFn: () => api<void>(session!, '/runtime/traffic/history', { method: 'DELETE' }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['runtime', 'traffic-history'] }),
+    onError: (err) => toast.error(err.message),
   })
   const flushNow = useMutation({
     mutationFn: () => api<{ flushed?: boolean }>(session!, '/storage/flush', { method: 'POST' }),
@@ -129,7 +130,7 @@ export function Traffic() {
           {history.data?.persistence ? null : <Field label={t('maximumStorage')}><Select value={settings.max_bytes ?? UNLIMITED} options={storageOptions} disabled={updateSettings.isPending} onChange={(value) => updateSettings.mutate({ ...settings, max_bytes: value === UNLIMITED ? null : Number(value) })} /></Field>}
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
-          {history.data?.persistence ? (
+          {history.data?.persistence && history.data.persistence.media_kind !== 'tmpfs' ? (
             <Button size="small" disabled={flushNow.isPending} onClick={() => flushNow.mutate()}>
               <Save size={14} />{locale === 'zh-CN' ? '立即保存' : 'Save now'}
             </Button>
