@@ -8,7 +8,6 @@ use std::{
     time::SystemTime,
 };
 
-use chrono::Utc;
 use fs2::FileExt as _;
 use thiserror::Error;
 
@@ -107,18 +106,16 @@ impl Store {
                 let migration = migrations::run(&data)?;
                 let mut document = migration.document;
                 if migration.changed {
-                    let stored = if self.layout.openwrt {
-                        runtime_store::persistent_projection(&document)
-                    } else {
-                        document.clone()
-                    };
+                    let stored =
+                        runtime_store::persistent_projection(&document, self.layout.openwrt);
                     self.write_persistent_tracked(&stored)?;
                 }
-                if self.layout.openwrt {
-                    let volatile = runtime_store::read_volatile(&self.layout.runtime_state)
-                        .unwrap_or_default();
-                    volatile.apply_to(&mut document);
-                }
+                runtime_store::merge_volatile(
+                    &mut document,
+                    &self.layout.runtime_state,
+                    None,
+                    self.layout.openwrt,
+                );
                 self.cache_document(&document);
                 Ok(document)
             } else {
@@ -175,11 +172,7 @@ impl Store {
 
     fn store_stamp(&self) -> Option<StoreStamp> {
         let state = file_stamp(&self.layout.state)?;
-        let runtime = if self.layout.openwrt {
-            file_stamp(&self.layout.runtime_state)
-        } else {
-            None
-        };
+        let runtime = file_stamp(&self.layout.runtime_state);
         Some(StoreStamp { state, runtime })
     }
 
@@ -251,22 +244,13 @@ impl Store {
             .map_err(StateError::from)
             .map_err(E::from)?;
 
-        if !self.layout.openwrt {
-            document.updated_at = Utc::now();
-            self.write_persistent_tracked(&document).map_err(E::from)?;
-            self.cache_document(&document);
-            return Ok(document);
-        }
-
-        let persistent_changed = !runtime_store::same_persistent_fields(&before, &document);
-        let next_volatile = VolatileState::from_document(&document);
-        let volatile_changed = VolatileState::from_document(&before) != next_volatile;
+        let (persistent, volatile) =
+            runtime_store::plan_update(&before, &mut document, self.layout.openwrt);
+        let persistent_changed = persistent.is_some();
         let mut post_commit_sync_error = None;
 
-        if persistent_changed {
-            document.updated_at = Utc::now();
-            let persistent = runtime_store::persistent_projection(&document);
-            match self.write_persistent_tracked(&persistent) {
+        if let Some(ref stored) = persistent {
+            match self.write_persistent_tracked(stored) {
                 Ok(()) => {}
                 Err(StateError::PostCommitSync(error)) => {
                     post_commit_sync_error = Some(error);
@@ -275,7 +259,7 @@ impl Store {
             }
         }
 
-        if volatile_changed {
+        if let Some(next_volatile) = volatile {
             match runtime_store::write_volatile(&self.layout.runtime_state, &next_volatile) {
                 Ok(()) => self.set_fallback_volatile(None),
                 Err(error) => {
@@ -351,20 +335,17 @@ impl Store {
 
     fn read_merged_unlocked(&self) -> Result<Document, StateError> {
         let mut document = self.read_persistent_unlocked()?;
-        if self.layout.openwrt {
-            let fallback = self
-                .cache
-                .lock()
-                .ok()
-                .and_then(|cache| cache.fallback_volatile.clone());
-            if let Some(volatile) = fallback {
-                volatile.apply_to(&mut document);
-            } else {
-                let volatile =
-                    runtime_store::read_volatile(&self.layout.runtime_state).unwrap_or_default();
-                volatile.apply_to(&mut document);
-            }
-        }
+        let fallback = self
+            .cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.fallback_volatile.clone());
+        runtime_store::merge_volatile(
+            &mut document,
+            &self.layout.runtime_state,
+            fallback,
+            self.layout.openwrt,
+        );
         document.validate()?;
         Ok(document)
     }
