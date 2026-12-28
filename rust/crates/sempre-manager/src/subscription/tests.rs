@@ -100,6 +100,10 @@ fn fixture_with_core_version(
         .update(|catalog| {
             let profile = &mut catalog.profiles[0];
             profile_id.clone_from(&profile.id);
+            profile
+                .extra
+                .insert("use_system_rules".into(), json!(false));
+            profile.editor.rule_list = "{}".into();
             profile.sources.push(raw_source());
             Ok(())
         })
@@ -145,10 +149,6 @@ async fn frontend_dns_survives_switches_without_overriding_profile_dns() {
     manager
         .subscriptions
         .update(|catalog| {
-            catalog.profiles[0]
-                .extra
-                .insert("use_system_rules".into(), json!(false));
-            catalog.profiles[0].editor.rule_list = "{}".into();
             catalog.profiles[0]
                 .extra
                 .insert("use_system_dns".into(), json!(false));
