@@ -1,4 +1,4 @@
-//! HTTP API endpoints for DNS rule preview, multi-entry active probing, and `OpenWrt` live client capture.
+//! HTTP API endpoints for DNS rule preview, multi-entry active probing, and live DNS capture.
 pub(crate) mod active_probe;
 mod adguard_log;
 pub(crate) mod desktop_live;
@@ -331,13 +331,6 @@ async fn post_live(
     State(state): State<Arc<AppState>>,
     Json(input): Json<LiveCaptureInput>,
 ) -> Response {
-    if !state.manager.store().layout().openwrt {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            "OPENWRT_ONLY",
-            "Live LAN client DNS capture is only available on OpenWrt gateways",
-        );
-    }
     let (tx, rx) = mpsc::unbounded_channel::<(&'static str, Value)>();
     tokio::spawn(async move {
         run_live_capture(&state, &input, |name, payload| {
