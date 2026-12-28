@@ -13,10 +13,11 @@ use crate::{
     Layout, StorageConfig,
     mountinfo::{
         MountEntry, available_space_near, classify_fstype, covering_mount,
-        fd_shares_device_with_system, host_prefix, is_real_root_openwrt, is_system_flash_path,
-        read_system_mounts, shares_device_with_system,
+        ensure_directory_adoptable, fd_shares_device_with_system, host_prefix, is_protected_target,
+        is_real_root_openwrt, is_system_flash_path, is_tmp_automount_subpath, read_system_mounts,
+        shares_device_with_system,
     },
-    storage_config::{is_reserved_system_directory, volatile_root},
+    storage_config::volatile_root,
     write_atomic,
 };
 
@@ -96,10 +97,28 @@ pub fn inspect_storage_target_with_mounts(
     let filesystem = covering.map(|entry| entry.fstype.clone());
     let mount_point = covering.map(|entry| entry.mount_point.clone());
 
-    if target.starts_with(volatile)
-        || target.starts_with(prefix.join("tmp"))
-        || covering.is_some_and(|entry| matches!(entry.fstype.as_str(), "tmpfs" | "ramfs"))
-    {
+    let is_tmpfs_mount = match covering {
+        Some(entry) => matches!(entry.fstype.as_str(), "tmpfs" | "ramfs"),
+        None => {
+            target.starts_with(volatile)
+                || (target.starts_with(prefix.join("tmp"))
+                    && !is_tmp_automount_subpath(&prefix, &target))
+        }
+    };
+    if is_tmpfs_mount {
+        // A store bound to a persistent disk (or under `/tmp/mnt/*`) falling back onto `/tmp`
+        // tmpfs means the external drive is currently unmounted.
+        if config.bound_store_id.is_some() || is_tmp_automount_subpath(&prefix, &target) {
+            return StorageInspection {
+                data_dir: target,
+                media_kind: StorageMediaKind::ExternalDisk,
+                filesystem,
+                mount_point,
+                available_bytes: None,
+                health: StorageHealth::Unmounted,
+                store_id: None,
+            };
+        }
         return StorageInspection {
             available_bytes: available_space_near(&target),
             data_dir: target,
@@ -111,7 +130,11 @@ pub fn inspect_storage_target_with_mounts(
         };
     }
 
-    if is_system_flash_path(layout, &prefix, &target) {
+    let on_distinct_external_mount = covering.is_some_and(|entry| {
+        classify_fstype(&entry.fstype) == StorageMediaKind::ExternalDisk
+            && !is_system_flash_path(layout, &prefix, &entry.mount_point)
+    });
+    if !on_distinct_external_mount && is_system_flash_path(layout, &prefix, &target) {
         let store_id = read_store_id(&target);
         let health = persistent_dir_health(
             &target,
@@ -317,66 +340,6 @@ pub fn open_verified_background_handle(
     Ok((inspection, Some(handle)))
 }
 
-fn is_protected_target(layout: &Layout, target: &Path, mount_point: Option<&Path>) -> bool {
-    if is_reserved_system_directory(target)
-        || target == layout.home
-        || target == volatile_root(layout)
-    {
-        return true;
-    }
-    if mount_point.is_some_and(|mp| mp == target) {
-        return true;
-    }
-    let prefix = host_prefix(layout);
-    [
-        prefix.as_path(),
-        &prefix.join("tmp"),
-        &prefix.join("var"),
-        &prefix.join("etc"),
-        &prefix.join("overlay"),
-        &prefix.join("rom"),
-        &prefix.join("mnt"),
-        &prefix.join("media"),
-    ]
-    .contains(&target)
-}
-
-fn ensure_directory_adoptable(
-    target: &Path,
-    allow_sempre_tmpfs_subdirs: bool,
-) -> Result<(), MountGuardError> {
-    let meta = match fs::symlink_metadata(target) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => {
-            return Err(MountGuardError::Io {
-                path: target.to_path_buf(),
-                source,
-            });
-        }
-    };
-    if !meta.is_dir() || meta.file_type().is_symlink() {
-        return Err(MountGuardError::DirectoryNotEmpty(target.to_path_buf()));
-    }
-    let entries = fs::read_dir(target).map_err(|source| MountGuardError::Io {
-        path: target.to_path_buf(),
-        source,
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|source| MountGuardError::Io {
-            path: target.to_path_buf(),
-            source,
-        })?;
-        let name = entry.file_name();
-        let allowed = allow_sempre_tmpfs_subdirs
-            && matches!(name.to_str(), Some("traffic" | "sing-box" | STORE_ID_FILE));
-        if !allowed {
-            return Err(MountGuardError::DirectoryNotEmpty(target.to_path_buf()));
-        }
-    }
-    Ok(())
-}
-
 fn create_storage_subdirs(data_dir: &Path) -> Result<(), MountGuardError> {
     for dir in [
         data_dir.to_path_buf(),
@@ -438,6 +401,7 @@ fn external_target_is_mounted(
     if let (Some(entries), Some(entry)) = (mounts, covering) {
         let system_roots = [
             prefix.to_path_buf(),
+            prefix.join("tmp"),
             prefix.join("overlay"),
             prefix.join("rom"),
             prefix.join("etc"),

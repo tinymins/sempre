@@ -94,8 +94,26 @@ impl StorageConfig {
         }
     }
 
+    pub fn normalize_data_dir(raw: &str) -> String {
+        let trimmed = raw.trim();
+        let path = Path::new(trimmed);
+        if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+            return trimmed.to_owned();
+        }
+        let mut normalized = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::RootDir => normalized.push("/"),
+                Component::Normal(part) => normalized.push(part),
+                Component::CurDir => {}
+                Component::Prefix(_) | Component::ParentDir => return trimmed.to_owned(),
+            }
+        }
+        normalized.display().to_string()
+    }
+
     pub fn data_path(&self) -> PathBuf {
-        PathBuf::from(&self.data_dir)
+        PathBuf::from(Self::normalize_data_dir(&self.data_dir))
     }
 
     pub fn traffic_dir(&self) -> PathBuf {
@@ -174,25 +192,31 @@ impl StorageConfigStore {
                 });
             }
         };
-        let config: StorageConfig =
+        let mut config: StorageConfig =
             serde_json::from_slice(&bytes).map_err(|source| StorageConfigError::Decode {
                 path: path.clone(),
                 source,
             })?;
+        config.data_dir = StorageConfig::normalize_data_dir(&config.data_dir);
         config.validate()?;
         Ok(config)
     }
 
     pub fn save(layout: &Layout, config: &StorageConfig) -> Result<(), StorageConfigError> {
-        config.validate()?;
+        let mut normalized = config.clone();
+        normalized.data_dir = StorageConfig::normalize_data_dir(&normalized.data_dir);
+        normalized.validate()?;
         let path = &layout.storage_config;
         if let Ok(existing_bytes) = fs::read(path)
-            && let Ok(existing) = serde_json::from_slice::<StorageConfig>(&existing_bytes)
-            && &existing == config
+            && let Ok(mut existing) = serde_json::from_slice::<StorageConfig>(&existing_bytes)
         {
-            return Ok(());
+            existing.data_dir = StorageConfig::normalize_data_dir(&existing.data_dir);
+            if existing == normalized {
+                return Ok(());
+            }
         }
-        let mut encoded = serde_json::to_vec_pretty(config).map_err(StorageConfigError::Encode)?;
+        let mut encoded =
+            serde_json::to_vec_pretty(&normalized).map_err(StorageConfigError::Encode)?;
         encoded.push(b'\n');
         write_atomic(path, &encoded, 0o600).map_err(|source| StorageConfigError::Write {
             path: path.clone(),

@@ -109,16 +109,15 @@ impl<R: VersionRunner> Manager<R> {
     ) -> Result<CoreStorageStatus, ManagerError> {
         let layout = self.store.layout();
         let previous = StorageConfigStore::read(layout)?;
+        let previous_dir = StorageConfig::normalize_data_dir(&previous.data_dir);
         candidate.schema = STORAGE_SCHEMA;
-        candidate.data_dir = candidate.data_dir.trim().to_owned();
-        let dir_changed = candidate.data_dir != previous.data_dir;
-        if dir_changed {
-            candidate.bound_store_id = None;
-        } else if candidate.bound_store_id.is_none() {
-            candidate
-                .bound_store_id
-                .clone_from(&previous.bound_store_id);
-        }
+        candidate.data_dir = StorageConfig::normalize_data_dir(&candidate.data_dir);
+        let dir_changed = candidate.data_dir != previous_dir;
+        candidate.bound_store_id = if dir_changed {
+            None
+        } else {
+            previous.bound_store_id.clone()
+        };
         candidate.validate()?;
         prepare_and_bind(layout, &mut candidate, rebind)?;
         StorageConfigStore::save(layout, &candidate)?;

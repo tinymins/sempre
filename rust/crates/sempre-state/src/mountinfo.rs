@@ -1,9 +1,12 @@
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
-use crate::{Layout, StorageMediaKind};
+use crate::{
+    Layout, MountGuardError, STORE_ID_FILE, StorageMediaKind,
+    storage_config::{is_reserved_system_directory, volatile_root},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MountEntry {
@@ -180,4 +183,77 @@ pub(crate) fn host_prefix(layout: &Layout) -> PathBuf {
         return prefix.to_path_buf();
     }
     PathBuf::from("/")
+}
+
+pub(crate) fn is_tmp_automount_subpath(prefix: &Path, target: &Path) -> bool {
+    target.starts_with(prefix.join("tmp/mnt"))
+        || target.starts_with(prefix.join("tmp/mountd"))
+        || target.starts_with(prefix.join("var/mnt"))
+        || target.starts_with(prefix.join("var/run/mountd"))
+}
+
+pub(crate) fn is_protected_target(
+    layout: &Layout,
+    target: &Path,
+    mount_point: Option<&Path>,
+) -> bool {
+    if is_reserved_system_directory(target)
+        || target == layout.home
+        || target == volatile_root(layout)
+    {
+        return true;
+    }
+    if mount_point.is_some_and(|mp| mp == target) {
+        return true;
+    }
+    let prefix = host_prefix(layout);
+    [
+        prefix.as_path(),
+        &prefix.join("tmp"),
+        &prefix.join("tmp/mnt"),
+        &prefix.join("tmp/mountd"),
+        &prefix.join("var"),
+        &prefix.join("etc"),
+        &prefix.join("overlay"),
+        &prefix.join("rom"),
+        &prefix.join("mnt"),
+        &prefix.join("media"),
+    ]
+    .contains(&target)
+}
+
+pub(crate) fn ensure_directory_adoptable(
+    target: &Path,
+    allow_sempre_tmpfs_subdirs: bool,
+) -> Result<(), MountGuardError> {
+    let meta = match fs::symlink_metadata(target) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(MountGuardError::Io {
+                path: target.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(MountGuardError::DirectoryNotEmpty(target.to_path_buf()));
+    }
+    let entries = fs::read_dir(target).map_err(|source| MountGuardError::Io {
+        path: target.to_path_buf(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| MountGuardError::Io {
+            path: target.to_path_buf(),
+            source,
+        })?;
+        let name = entry.file_name();
+        let allowed = allow_sempre_tmpfs_subdirs
+            && matches!(name.to_str(), Some("traffic" | "sing-box" | STORE_ID_FILE));
+        if !allowed {
+            return Err(MountGuardError::DirectoryNotEmpty(target.to_path_buf()));
+        }
+    }
+    Ok(())
 }
