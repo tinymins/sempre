@@ -66,13 +66,17 @@ impl<R: VersionRunner> Manager<R> {
             .map(|guard| guard.clone())
             .unwrap_or_default();
 
+        let active_core = self
+            .store
+            .read()
+            .ok()
+            .and_then(|doc| doc.active.map(|active| active.core))
+            .unwrap_or_else(|| "sing-box".into());
         let effective_core_workdir = runtime_state.effective_workdir.unwrap_or_else(|| {
             if runtime_state.degraded {
-                degraded_core_workdir(layout)
-            } else if layout.openwrt {
-                config.sing_box_dir()
+                degraded_core_workdir_for(layout, &active_core)
             } else {
-                layout.core_data.join("sing-box")
+                config.effective_core_dir(layout, &active_core)
             }
         });
         let (core_cache_enabled, effective_core_cache_path) = if runtime_state.cache_inspected {
@@ -141,7 +145,10 @@ impl<R: VersionRunner> Manager<R> {
         core: &str,
     ) -> Result<PathBuf, ManagerError> {
         let layout = self.store.layout();
-        if !layout.openwrt || core != "sing-box" {
+        if !layout.openwrt {
+            return self.resolve_desktop_core_working_directory(core);
+        }
+        if core != "sing-box" {
             let data = layout.core_data.join(core);
             fs::create_dir_all(&data)
                 .map_err(|error| ManagerError::io("create core data directory", error))?;
@@ -213,6 +220,45 @@ impl<R: VersionRunner> Manager<R> {
         Ok(final_workdir)
     }
 
+    fn resolve_desktop_core_working_directory(&self, core: &str) -> Result<PathBuf, ManagerError> {
+        let layout = self.store.layout();
+        let config = StorageConfigStore::read(layout)?;
+        if !config.uses_custom_data_dir(layout) {
+            let data = layout.core_data.join(core);
+            fs::create_dir_all(&data)
+                .map_err(|error| ManagerError::io("create core data directory", error))?;
+            return Ok(data);
+        }
+        match verify_ready_for_background(layout, &config) {
+            Ok(_) => {
+                let workdir = config.effective_core_dir(layout, core);
+                fs::create_dir_all(&workdir).map_err(|error| {
+                    ManagerError::io("create custom core data directory", error)
+                })?;
+                if let Ok(mut guard) = self.storage_runtime.state.lock() {
+                    guard.degraded = false;
+                    guard.degraded_reason = None;
+                }
+                Ok(workdir)
+            }
+            Err(error) => {
+                let reason = error.to_string();
+                if let Ok(mut guard) = self.storage_runtime.state.lock() {
+                    guard.degraded = true;
+                    guard.degraded_reason = Some(reason.clone());
+                }
+                self.log_supervisor(&format!(
+                    "configured storage unavailable ({reason}); isolating {core} in degraded runtime workdir"
+                ));
+                let degraded = degraded_core_workdir_for(layout, core);
+                fs::create_dir_all(&degraded).map_err(|io_err| {
+                    ManagerError::io("create degraded core working directory", io_err)
+                })?;
+                Ok(degraded)
+            }
+        }
+    }
+
     async fn wait_for_configured_core_storage(
         &self,
         allow_boot_wait: bool,
@@ -260,12 +306,16 @@ impl<R: VersionRunner> Manager<R> {
 }
 
 pub fn degraded_core_workdir(layout: &Layout) -> PathBuf {
+    degraded_core_workdir_for(layout, "sing-box")
+}
+
+pub fn degraded_core_workdir_for(layout: &Layout, core: &str) -> PathBuf {
     layout
         .runtime
         .parent()
         .unwrap_or(&layout.runtime)
         .join("degraded-core-data")
-        .join("sing-box")
+        .join(core)
 }
 
 fn inspect_runtime_cache_file(

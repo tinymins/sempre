@@ -13,9 +13,10 @@ use crate::{
     Layout, StorageConfig,
     mountinfo::{
         MountEntry, available_space_near, classify_fstype, covering_mount,
-        ensure_directory_adoptable, fd_shares_device_with_system, host_prefix, is_protected_target,
-        is_real_root_openwrt, is_system_flash_path, is_tmp_automount_subpath, read_system_mounts,
-        shares_device_with_system,
+        ensure_directory_adoptable, fd_shares_device_with_system, host_prefix,
+        inspect_desktop_storage_target, is_protected_target, is_real_root_openwrt,
+        is_system_flash_path, is_tmp_automount_subpath, open_directory_handle, read_system_mounts,
+        shares_device_with_system, should_read_system_mounts,
     },
     storage_config::volatile_root,
     write_atomic,
@@ -28,6 +29,7 @@ pub const STORE_ID_FILE: &str = ".sempre-storage-id";
 pub enum StorageMediaKind {
     Tmpfs,
     SystemOverlay,
+    LocalDisk,
     ExternalDisk,
     Unknown,
 }
@@ -79,7 +81,7 @@ pub enum MountGuardError {
 }
 
 pub fn inspect_storage_target(layout: &Layout, config: &StorageConfig) -> StorageInspection {
-    let mounts = is_real_root_openwrt(layout)
+    let mounts = should_read_system_mounts(layout)
         .then(read_system_mounts)
         .flatten();
     inspect_storage_target_with_mounts(layout, config, mounts.as_deref())
@@ -90,6 +92,16 @@ pub fn inspect_storage_target_with_mounts(
     config: &StorageConfig,
     mounts: Option<&[MountEntry]>,
 ) -> StorageInspection {
+    if !layout.openwrt {
+        let store_id = read_store_id(&config.data_path());
+        return inspect_desktop_storage_target(
+            layout,
+            config,
+            mounts,
+            store_id,
+            persistent_dir_health,
+        );
+    }
     let target = config.data_path();
     let prefix = host_prefix(layout);
     let volatile = volatile_root(layout);
@@ -193,7 +205,7 @@ pub fn prepare_and_bind(
     config: &mut StorageConfig,
     rebind: bool,
 ) -> Result<StorageInspection, MountGuardError> {
-    let mounts = is_real_root_openwrt(layout)
+    let mounts = should_read_system_mounts(layout)
         .then(read_system_mounts)
         .flatten();
     prepare_and_bind_with_mounts(layout, config, rebind, mounts.as_deref())
@@ -206,6 +218,10 @@ pub fn prepare_and_bind_with_mounts(
     mounts: Option<&[MountEntry]>,
 ) -> Result<StorageInspection, MountGuardError> {
     let initial = inspect_storage_target_with_mounts(layout, config, mounts);
+    if !layout.openwrt && !config.uses_custom_data_dir(layout) {
+        config.bound_store_id = None;
+        return Ok(initial);
+    }
     if is_protected_target(layout, &initial.data_dir, initial.mount_point.as_deref()) {
         return Err(MountGuardError::ProtectedDirectory(initial.data_dir));
     }
@@ -268,7 +284,7 @@ pub fn verify_ready_for_background(
     layout: &Layout,
     config: &StorageConfig,
 ) -> Result<StorageInspection, MountGuardError> {
-    let mounts = is_real_root_openwrt(layout)
+    let mounts = should_read_system_mounts(layout)
         .then(read_system_mounts)
         .flatten();
     verify_ready_for_background_with_mounts(layout, config, mounts.as_deref())
@@ -307,23 +323,17 @@ pub fn open_verified_background_handle(
     config: &StorageConfig,
 ) -> Result<(StorageInspection, Option<fs::File>), MountGuardError> {
     let inspection = verify_ready_for_background(layout, config)?;
-    if inspection.media_kind == StorageMediaKind::Tmpfs {
+    if inspection.media_kind == StorageMediaKind::Tmpfs
+        || (!layout.openwrt && !config.uses_custom_data_dir(layout))
+    {
         return Ok((inspection, None));
     }
-    let handle = fs::File::open(&inspection.data_dir).map_err(|source| {
-        if source.kind() == io::ErrorKind::NotFound {
-            MountGuardError::DirectoryMissing(inspection.data_dir.clone())
-        } else {
-            MountGuardError::Io {
-                path: inspection.data_dir.clone(),
-                source,
-            }
-        }
-    })?;
+    let handle = open_directory_handle(&inspection.data_dir)?;
     let prefix = host_prefix(layout);
     if is_real_root_openwrt(layout)
         && inspection.media_kind == StorageMediaKind::ExternalDisk
-        && fd_shares_device_with_system(layout, &prefix, &handle)
+        && let Some(ref file) = handle
+        && fd_shares_device_with_system(layout, &prefix, file)
     {
         return Err(MountGuardError::Unmounted(inspection.data_dir));
     }
@@ -337,7 +347,7 @@ pub fn open_verified_background_handle(
             });
         }
     }
-    Ok((inspection, Some(handle)))
+    Ok((inspection, handle))
 }
 
 fn create_storage_subdirs(data_dir: &Path) -> Result<(), MountGuardError> {

@@ -1,10 +1,11 @@
 use std::{
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use crate::{
-    Layout, MountGuardError, STORE_ID_FILE, StorageMediaKind,
+    Layout, Mode, MountGuardError, STORE_ID_FILE, StorageConfig, StorageHealth, StorageInspection,
+    StorageMediaKind,
     storage_config::{is_reserved_system_directory, volatile_root},
 };
 
@@ -174,6 +175,203 @@ pub(crate) fn is_real_root_openwrt(layout: &Layout) -> bool {
     layout.openwrt && layout.home == Path::new("/etc/sempre")
 }
 
+pub(crate) fn should_read_system_mounts(layout: &Layout) -> bool {
+    is_real_root_openwrt(layout)
+        || (!layout.openwrt
+            && cfg!(target_os = "linux")
+            && layout.mode == Mode::System
+            && layout.home == Path::new("/var/lib/sempre"))
+}
+
+pub(crate) fn open_directory_handle(path: &Path) -> Result<Option<fs::File>, MountGuardError> {
+    #[cfg(unix)]
+    {
+        fs::File::open(path).map(Some).map_err(|source| {
+            if source.kind() == io::ErrorKind::NotFound {
+                MountGuardError::DirectoryMissing(path.to_path_buf())
+            } else {
+                MountGuardError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                }
+            }
+        })
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .map(Some)
+            .map_err(|source| {
+                if source.kind() == io::ErrorKind::NotFound {
+                    MountGuardError::DirectoryMissing(path.to_path_buf())
+                } else {
+                    MountGuardError::Io {
+                        path: path.to_path_buf(),
+                        source,
+                    }
+                }
+            })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        if path.is_dir() {
+            Ok(None)
+        } else {
+            Err(MountGuardError::DirectoryMissing(path.to_path_buf()))
+        }
+    }
+}
+
+pub(crate) fn desktop_external_mount_root(layout: &Layout, target: &Path) -> Option<PathBuf> {
+    let components: Vec<_> = target.components().collect();
+    if let [Component::Prefix(target_prefix), Component::RootDir, ..] = components.as_slice() {
+        let home_prefix = layout.home.components().find_map(|c| match c {
+            Component::Prefix(p) => Some(p.as_os_str().to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        });
+        let candidate_prefix = target_prefix
+            .as_os_str()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if home_prefix.as_deref() != Some(candidate_prefix.as_str()) {
+            let mut root = PathBuf::from(target_prefix.as_os_str());
+            root.push(std::path::MAIN_SEPARATOR_STR);
+            return Some(root);
+        }
+    }
+    for base in ["/Volumes", "/mnt"] {
+        let base_path = Path::new(base);
+        if let Ok(rest) = target.strip_prefix(base_path)
+            && let Some(Component::Normal(volume)) = rest.components().next()
+        {
+            return Some(base_path.join(volume));
+        }
+    }
+    for media_base in ["/media", "/run/media"] {
+        let base_path = Path::new(media_base);
+        if let Ok(rest) = target.strip_prefix(base_path) {
+            let mut comps = rest.components();
+            if let (Some(Component::Normal(user)), Some(Component::Normal(volume))) =
+                (comps.next(), comps.next())
+            {
+                return Some(base_path.join(user).join(volume));
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn inspect_desktop_storage_target(
+    layout: &Layout,
+    config: &StorageConfig,
+    mounts: Option<&[MountEntry]>,
+    store_id: Option<String>,
+    health_for: impl Fn(&Path, Option<&str>, Option<&str>) -> StorageHealth,
+) -> StorageInspection {
+    let target = config.data_path();
+    if !config.uses_custom_data_dir(layout) {
+        let covering = mounts.and_then(|items| covering_mount(&layout.home, items));
+        let media_kind = covering.map_or(StorageMediaKind::LocalDisk, |entry| {
+            if matches!(entry.fstype.as_str(), "tmpfs" | "ramfs") {
+                StorageMediaKind::Tmpfs
+            } else {
+                StorageMediaKind::LocalDisk
+            }
+        });
+        return StorageInspection {
+            data_dir: target,
+            media_kind,
+            filesystem: covering.map(|entry| entry.fstype.clone()),
+            mount_point: covering.map(|entry| entry.mount_point.clone()),
+            available_bytes: available_space_near(&layout.home),
+            health: StorageHealth::Ready,
+            store_id: None,
+        };
+    }
+
+    let covering = mounts.and_then(|items| covering_mount(&target, items));
+    let filesystem = covering.map(|entry| entry.fstype.clone());
+    let mount_point = covering.map(|entry| entry.mount_point.clone());
+    let is_tmpfs = match covering {
+        Some(entry) => matches!(entry.fstype.as_str(), "tmpfs" | "ramfs"),
+        None => {
+            cfg!(target_os = "linux")
+                && (target.starts_with("/dev/shm") || target.starts_with("/run/shm"))
+        }
+    };
+    if is_tmpfs {
+        return StorageInspection {
+            available_bytes: available_space_near(&target),
+            data_dir: target,
+            media_kind: StorageMediaKind::Tmpfs,
+            filesystem: filesystem.or_else(|| Some("tmpfs".into())),
+            mount_point,
+            health: StorageHealth::Ready,
+            store_id: None,
+        };
+    }
+
+    if let Some(ext_root) = desktop_external_mount_root(layout, &target) {
+        if !ext_root.is_dir() {
+            return StorageInspection {
+                data_dir: target,
+                media_kind: StorageMediaKind::ExternalDisk,
+                filesystem,
+                mount_point: mount_point.or(Some(ext_root)),
+                available_bytes: None,
+                health: StorageHealth::Unmounted,
+                store_id: None,
+            };
+        }
+        let health = health_for(
+            &target,
+            config.bound_store_id.as_deref(),
+            store_id.as_deref(),
+        );
+        return StorageInspection {
+            available_bytes: available_space_near(&target),
+            data_dir: target,
+            media_kind: StorageMediaKind::ExternalDisk,
+            filesystem,
+            mount_point: mount_point.or(Some(ext_root)),
+            health,
+            store_id,
+        };
+    }
+
+    if deepest_existing_ancestor(&target).is_none() {
+        return StorageInspection {
+            data_dir: target,
+            media_kind: StorageMediaKind::ExternalDisk,
+            filesystem,
+            mount_point,
+            available_bytes: None,
+            health: StorageHealth::Unmounted,
+            store_id: None,
+        };
+    }
+
+    let health = health_for(
+        &target,
+        config.bound_store_id.as_deref(),
+        store_id.as_deref(),
+    );
+    StorageInspection {
+        available_bytes: available_space_near(&target),
+        data_dir: target,
+        media_kind: StorageMediaKind::LocalDisk,
+        filesystem,
+        mount_point,
+        health,
+        store_id,
+    }
+}
+
 pub(crate) fn host_prefix(layout: &Layout) -> PathBuf {
     if layout.openwrt
         && let Some(etc) = layout.home.parent()
@@ -204,6 +402,13 @@ pub(crate) fn is_protected_target(
         return true;
     }
     if mount_point.is_some_and(|mp| mp == target) {
+        return true;
+    }
+    if !layout.openwrt
+        && desktop_external_mount_root(layout, target)
+            .as_deref()
+            .is_some_and(|mp| mp == target)
+    {
         return true;
     }
     let prefix = host_prefix(layout);
