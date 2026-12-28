@@ -104,6 +104,9 @@ impl OpenwrtRuntime {
 }
 
 pub(super) fn build_persistence_view(inner: &Inner) -> Option<TrafficPersistenceView> {
+    if inner.desktop.is_some() {
+        return super::desktop_policy::build_desktop_persistence_view(inner);
+    }
     let ow = inner.openwrt.as_ref()?;
     let inspection = inspect_storage_target(&ow.layout, &ow.storage_config);
     let is_tmpfs = inspection.media_kind == StorageMediaKind::Tmpfs;

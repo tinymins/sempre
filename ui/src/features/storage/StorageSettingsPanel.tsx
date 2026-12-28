@@ -1,15 +1,11 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Alert,
   Descriptions,
   InputNumber,
   Select,
   Switch,
-  Table,
-  Tag,
   useToast,
-  type TableColumn,
 } from '@acme/components'
 import { HardDrive, RefreshCw, Save } from 'lucide-react'
 import { Button, Card, ConfirmDialog, Field, Input, Spinner } from '../../components/ui'
@@ -17,25 +13,12 @@ import { api } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { useI18n } from '../../lib/i18n'
 import { useSession } from '../../lib/session'
+import { StorageAlerts, StorageStrategyTable, mediaTag } from './StoragePolicySection'
 import type { StorageApiResponse, StorageConfig } from './types'
 
-const PRESET_INTERVALS = [0, 3600, 10800, 21600, 43200, 86400] as const
+const PRESET_INTERVALS = [0, 60, 3600, 10800, 21600, 43200, 86400] as const
 const CUSTOM_INTERVAL = 'custom'
 const UNLIMITED_DISK = 'unlimited'
-
-interface StrategyRow {
-  key: string
-  category: string
-  location: string
-  strategy: string
-}
-
-function mediaTag(kind: string, zh: boolean) {
-  if (kind === 'tmpfs') return <Tag color="blue">{zh ? '内存 (tmpfs)' : 'RAM (tmpfs)'}</Tag>
-  if (kind === 'external_disk') return <Tag color="green">{zh ? '外接存储' : 'External disk'}</Tag>
-  if (kind === 'system_overlay') return <Tag color="orange">{zh ? '系统闪存 (overlay)' : 'System flash (overlay)'}</Tag>
-  return <Tag>{kind}</Tag>
-}
 
 export function StorageSettingsPanel() {
   const { locale } = useI18n()
@@ -99,27 +82,33 @@ export function StorageSettingsPanel() {
   const useCustomInterval = customModeOverride ?? !isPresetInterval
   const customMinutes =
     customMinutesEdit ??
-    (draft.stats_save_interval_seconds > 0 ? Math.max(5, Math.round(draft.stats_save_interval_seconds / 60)) : 60)
+    (draft.stats_save_interval_seconds > 0 ? Math.max(1, Math.round(draft.stats_save_interval_seconds / 60)) : 60)
   const health = data.inspection.health
   const intervalSelectValue = useCustomInterval ? CUSTOM_INTERVAL : draft.stats_save_interval_seconds
 
+  const defaultInterval = data.openwrt ? 86400 : 60
+  const defaultDiskMiB = data.openwrt ? 128 : 32
+  const withDefault = (label: string, isDefault: boolean) =>
+    isDefault ? `${label}${zh ? '（默认）' : ' (default)'}` : label
+
   const intervalOptions = [
     { value: 0, label: zh ? '关闭定时保存' : 'Disabled (manual / shutdown only)' },
+    { value: 60, label: withDefault(zh ? '每 1 分钟' : 'Every 1 minute', defaultInterval === 60) },
     { value: 3600, label: zh ? '每 1 小时' : 'Every 1 hour' },
     { value: 10800, label: zh ? '每 3 小时' : 'Every 3 hours' },
     { value: 21600, label: zh ? '每 6 小时' : 'Every 6 hours' },
     { value: 43200, label: zh ? '每 12 小时' : 'Every 12 hours' },
-    { value: 86400, label: zh ? '每 24 小时（默认）' : 'Every 24 hours (default)' },
+    { value: 86400, label: withDefault(zh ? '每 24 小时' : 'Every 24 hours', defaultInterval === 86400) },
     { value: CUSTOM_INTERVAL, label: zh ? '自定义分钟数' : 'Custom minutes' },
   ]
   const ramLimitOptions = [2, 4, 8, 16, 32, 64].map((mib) => ({
     value: mib * 1024 * 1024,
-    label: mib === 4 ? (zh ? '4 MiB（默认）' : '4 MiB (default)') : `${mib} MiB`,
+    label: withDefault(`${mib} MiB`, mib === 4),
   }))
   const diskLimitOptions = [
     ...[16, 32, 64, 128, 256, 512, 1024].map((mib) => ({
       value: mib * 1024 * 1024,
-      label: mib === 128 ? (zh ? '128 MiB（默认）' : '128 MiB (default)') : mib === 1024 ? '1 GiB' : `${mib} MiB`,
+      label: withDefault(mib === 1024 ? '1 GiB' : `${mib} MiB`, mib === defaultDiskMiB),
     })),
     { value: UNLIMITED_DISK, label: zh ? '不限' : 'Unlimited' },
   ]
@@ -127,111 +116,11 @@ export function StorageSettingsPanel() {
   const cacheLocationLabel =
     data.core_cache_enabled === false
       ? zh ? '当前配置未启用 (cache_file.enabled = false)' : 'Disabled in active config (cache_file.enabled = false)'
-      : data.effective_core_cache_path ?? `${draft.data_dir}/sing-box/cache.db`
-  const isTmpfsMode = data.inspection.media_kind === 'tmpfs'
-
-  const strategyRows: StrategyRow[] = [
-    {
-      key: 'config',
-      category: zh ? '核心与系统配置' : 'Core & system config',
-      location: '/etc/sempre/*.json',
-      strategy: zh ? '仅用户修改设置或部署切换时原子落盘，只读命令零写盘' : 'Atomic write on real config/deployment changes only',
-    },
-    {
-      key: 'runtime',
-      category: zh ? '核心运行态与锁' : 'Core runtime & locks',
-      location: '/tmp/sempre/run/',
-      strategy: zh ? 'PID、故障重试与锁轮询纯内存运行，零闪存写入' : 'PID, retry state and lock polling stay in tmpfs RAM',
-    },
-    {
-      key: 'rules',
-      category: zh ? '订阅与在线规则集缓存' : 'Subscriptions & rule-set cache',
-      location: '/tmp/sempre/cache/ + /etc/sempre/subscriptions/cache/',
-      strategy: zh ? '内存暂存校验、内容哈希未变跳过刷盘，旧快照自动回收' : 'Staged in RAM, zero writes when hash unchanged, automatic GC',
-    },
-    {
-      key: 'traffic',
-      category: zh ? '流量历史统计' : 'Traffic statistics',
-      location: isTmpfsMode ? '/tmp/sempre/run/traffic-history' : `${draft.data_dir}/traffic`,
-      strategy: isTmpfsMode
-        ? zh ? '内存模式仅维护单份 RAM 分段（受流量内存缓存上限约束），不重复拷贝' : 'Single tmpfs RAM store bounded by RAM buffer limit; no duplicate copy'
-        : zh ? '内存实时聚合 + 按“统计数据保存间隔”增量追加，无新增零写盘' : 'Aggregated in RAM + incremental append on save interval; zero idle writes',
-    },
-    {
-      key: 'cachedb',
-      category: zh ? 'sing-box cache.db（节点/FakeIP）' : 'sing-box cache.db (outbound/FakeIP)',
-      location: cacheLocationLabel,
-      strategy: zh ? '由核心工作目录 (-D) 直接维护，写入频率由 sing-box 控制，不受统计保存间隔节流' : 'Maintained directly via sing-box -D workdir; write rate is owned by sing-box',
-    },
-    {
-      key: 'dashboard',
-      category: zh ? '核心面板静态资源 (ui)' : 'Core dashboard assets (ui)',
-      location: '/etc/sempre/core-data/sing-box/ui',
-      strategy: zh ? '流式 ZIP 校验 + 软链接挂载至核心工作目录，仅首次或更新时写入' : '2-pass streaming ZIP validation + symlinked into core workdir',
-    },
-  ]
-
-  const strategyColumns: Array<TableColumn<StrategyRow>> = [
-    { title: zh ? '数据类型' : 'Data category', dataIndex: 'category' },
-    { title: zh ? '存储位置' : 'Storage location', dataIndex: 'location', render: (v) => <span className="font-mono text-xs break-all">{String(v)}</span> },
-    { title: zh ? '写入与保护策略' : 'Write & protection policy', dataIndex: 'strategy' },
-  ]
+      : data.effective_core_cache_path ?? `${data.effective_core_workdir}/cache.db`
 
   return (
     <div className="space-y-5">
-      {data.inspection.media_kind === 'tmpfs' ? (
-        <Alert
-          type="info"
-          showIcon
-          message={zh ? '当前处于内存模式（/tmp tmpfs），零闪存磨损，重启后统计与 cache.db 会清空' : 'Running in tmpfs RAM mode: zero flash wear, cleared on reboot'}
-          description={zh ? '如路由器已挂载 USB / NVMe 外接存储（如 /mnt/sda1/sempre），可在下方切换目录以跨重启保留流量统计与 sing-box cache.db。' : 'Point the data directory to a mounted USB/NVMe path (e.g. /mnt/sda1/sempre) to persist traffic statistics and sing-box cache.db across reboots.'}
-        />
-      ) : null}
-
-      {data.inspection.media_kind === 'system_overlay' ? (
-        <Alert
-          type="warning"
-          showIcon
-          message={zh ? '当前目录位于路由器系统闪存（overlay），长期写入会损耗板载闪存寿命' : 'Directory is on router system flash (overlay); frequent writes wear onboard flash'}
-          description={zh ? '注意：sing-box 的 cache.db（含 FakeIP 映射）会在该目录下由核心直接读写，不受统计保存间隔节流。建议使用默认 /tmp/sempre/data 内存模式或外接 USB/SSD。' : 'Note: sing-box writes cache.db (including FakeIP) directly at its own pace, independent of the statistics save interval. Prefer /tmp/sempre/data (RAM) or external USB/SSD.'}
-        />
-      ) : null}
-
-      {health.state === 'unmounted' ? (
-        <Alert
-          type="error"
-          showIcon
-          message={zh ? '目标外接存储未挂载，已阻止穿透写入根分区' : 'External storage is not mounted; root/overlay write-through blocked'}
-          description={zh ? `路径 ${data.config.data_dir} 当前落回系统根分区，后台不会创建目录或写入任何数据。` : `${data.config.data_dir} currently resolves to the root filesystem; all background writes are paused.`}
-        />
-      ) : null}
-
-      {health.state === 'store_id_mismatch' ? (
-        <Alert
-          type="error"
-          showIcon
-          message={zh ? '检测到外接存储设备已更换（.sempre-storage-id 不匹配），已暂停写入' : 'Storage device changed (.sempre-storage-id mismatch); writes paused'}
-          description={zh ? `期望绑定标识 ${health.expected}，当前读取到 ${health.found}。如确认使用新磁盘，请点击下方“重新绑定当前磁盘”。` : `Expected ${health.expected}, found ${health.found}. Click "Rebind current disk" below if this drive swap was intentional.`}
-        />
-      ) : null}
-
-      {data.core_degraded ? (
-        <Alert
-          type="warning"
-          showIcon
-          message={zh ? 'sing-box 当前运行在内存隔离降级目录，不会覆盖外接盘原有 cache.db' : 'sing-box is isolated in degraded tmpfs directory and will not overwrite external cache.db'}
-          description={zh ? `启动时外接盘未就绪（${data.core_degraded_reason ?? 'unmounted'}），核心工作目录已锁定在 ${data.effective_core_workdir}，待确认保存或重启后恢复。` : `External storage was unavailable at boot (${data.core_degraded_reason ?? 'unmounted'}). Core workdir is locked at ${data.effective_core_workdir} until saved or restarted.`}
-        />
-      ) : null}
-
-      {data.remote_cache_path_override ? (
-        <Alert
-          type="warning"
-          showIcon
-          message={zh ? '当前远端订阅显式指定了绝对路径 cache_file.path' : 'Active remote profile specifies an explicit absolute cache_file.path'}
-          description={zh ? `按远端订阅原样部署规范，未改写远端配置，实际 cache.db 路径为：${data.remote_cache_path_override}` : `Remote configuration is deployed unmodified; effective cache.db path is ${data.remote_cache_path_override}.`}
-        />
-      ) : null}
+      <StorageAlerts data={data} zh={zh} />
 
       <Card className="p-4 md:p-5 space-y-5">
         <div className="flex items-center gap-2">
@@ -258,15 +147,23 @@ export function StorageSettingsPanel() {
               <Input
                 value={draft.data_dir}
                 onChange={(event) => updateDraft({ data_dir: event.target.value })}
-                placeholder="/tmp/sempre/data"
+                placeholder={data.openwrt ? '/tmp/sempre/data' : data.config.data_dir}
               />
-              <div className="flex flex-wrap gap-2">
-                {['/tmp/sempre/data', '/mnt/sda1/sempre', '/mnt/nvme0n1p1/sempre'].map((preset) => (
-                  <Button key={preset} size="small" onClick={() => updateDraft({ data_dir: preset })}>
-                    {preset}
-                  </Button>
-                ))}
-              </div>
+              {data.openwrt ? (
+                <div className="flex flex-wrap gap-2">
+                  {['/tmp/sempre/data', '/mnt/sda1/sempre', '/mnt/nvme0n1p1/sempre'].map((preset) => (
+                    <Button key={preset} size="small" onClick={() => updateDraft({ data_dir: preset })}>
+                      {preset}
+                    </Button>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs leading-5 text-[var(--muted)]">
+                  {zh
+                    ? '保持默认路径时将原位沿用现有核心缓存与流量历史目录；指定新的独立子目录后统一切换并启用设备绑定校验。'
+                    : 'Keeping the default path preserves existing core cache and traffic directories in place; specifying a custom subdirectory relocates both with device-binding protection.'}
+                </p>
+              )}
             </div>
           </Field>
 
@@ -289,12 +186,12 @@ export function StorageSettingsPanel() {
               {useCustomInterval ? (
                 <InputNumber
                   className="w-full"
-                  min={5}
+                  min={1}
                   max={10080}
                   value={customMinutes}
                   addonAfter={zh ? '分钟' : 'min'}
                   onChange={(val) => {
-                    const mins = Math.max(5, Number(val ?? 5))
+                    const mins = Math.max(1, Number(val ?? 1))
                     setCustomMinutesEdit(mins)
                     updateDraft({ stats_save_interval_seconds: mins * 60 })
                   }}
@@ -366,17 +263,12 @@ export function StorageSettingsPanel() {
         </div>
       </Card>
 
-      <Card className="p-4 md:p-5 space-y-4">
-        <h3 className="text-sm font-semibold">{zh ? '各类数据存储位置与写入策略说明' : 'Data storage locations & write policies'}</h3>
-        <Table<StrategyRow>
-          rowKey="key"
-          bordered
-          pagination={false}
-          columns={strategyColumns}
-          dataSource={strategyRows}
-          scroll={{ x: 640 }}
-        />
-      </Card>
+      <StorageStrategyTable
+        data={data}
+        draftDataDir={draft.data_dir}
+        cacheLocationLabel={cacheLocationLabel}
+        zh={zh}
+      />
 
       <ConfirmDialog
         open={confirmRebind}

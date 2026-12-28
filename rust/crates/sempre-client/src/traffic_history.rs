@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use chrono::Utc;
@@ -14,6 +14,7 @@ use tokio::sync::Notify;
 use crate::traffic_rotation::{self, RotationError, TrafficSettings};
 
 pub(crate) mod cursor;
+mod desktop_policy;
 mod disk_sync;
 mod http;
 mod legacy;
@@ -29,7 +30,8 @@ use startup::StoreState;
 
 const SETTINGS_FILE: &str = "settings.json";
 const BUCKET_MILLIS: i64 = 60_000;
-const PERSIST_INTERVAL: Duration = Duration::from_mins(1);
+#[cfg(test)]
+const PERSIST_INTERVAL: std::time::Duration = std::time::Duration::from_mins(1);
 
 #[derive(Debug, Error)]
 pub(crate) enum TrafficError {
@@ -108,6 +110,7 @@ pub(super) struct Inner {
     pending: HashMap<RecordKey, Totals>,
     last_persist: Instant,
     openwrt: Option<OpenwrtRuntime>,
+    desktop: Option<desktop_policy::DesktopRuntime>,
 }
 
 fn replace_metadata(root: &Path, name: &str, bytes: &[u8]) -> Result<(), TrafficError> {
@@ -184,6 +187,7 @@ impl TrafficStore {
 }
 
 impl Inner {
+    #[cfg(test)]
     fn open(root: &Path, storage_ceiling: Option<u64>) -> Result<Self, TrafficError> {
         legacy::prepare(root, &root.with_extension("json"), storage_ceiling)?;
         let segments = Segments::open(root)?;
@@ -206,6 +210,7 @@ impl Inner {
             pending: HashMap::new(),
             last_persist: Instant::now(),
             openwrt: None,
+            desktop: None,
         })
     }
 
@@ -234,6 +239,7 @@ impl Inner {
             pending: HashMap::new(),
             last_persist: Instant::now(),
             openwrt: Some(openwrt),
+            desktop: None,
         })
     }
 }
@@ -303,13 +309,7 @@ impl TrafficStore {
             inner.settings_len = data.len() as u64;
             return persist_ram_only(inner, now);
         }
-
-        let compact = serde_json::to_vec(&settings)?;
-        replace_metadata(inner.segments.root(), SETTINGS_FILE, &compact)?;
-        inner.settings = settings;
-        inner.settings_len = compact.len() as u64;
-        inner.segments.settings_replaced()?;
-        persist(inner, now)
+        desktop_policy::update_desktop_settings(inner, settings, now)
     }
 
     pub(crate) fn flush(&self) -> Result<(), TrafficError> {
@@ -319,10 +319,11 @@ impl TrafficStore {
         if inner.openwrt.is_some() {
             persist_ram_only(inner, now)
         } else {
-            persist(inner, now)
+            desktop_policy::persist_desktop_locked(inner, now).map(|_| ())
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn maintain(&self, now: i64) -> Result<(), TrafficError> {
         if let StoreState::Ready(inner) = &mut *self.lock()?
             && inner.last_persist.elapsed() >= PERSIST_INTERVAL
@@ -330,7 +331,7 @@ impl TrafficStore {
             if inner.openwrt.is_some() {
                 persist_ram_only(inner, now)?;
             } else {
-                persist(inner, now)?;
+                desktop_policy::persist_desktop_locked(inner, now)?;
             }
         }
         Ok(())
@@ -377,18 +378,6 @@ fn collect_pending_rows(inner: &Inner, cutoff: i64) -> Vec<Row> {
         .collect();
     rows.sort_unstable_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
     rows
-}
-
-fn persist(inner: &mut Inner, now: i64) -> Result<(), TrafficError> {
-    let cutoff = traffic_rotation::storage_cutoff(&inner.settings, now).unwrap_or(i64::MIN);
-    let cutoff = inner.segments.visible_since(cutoff);
-    let rows = collect_pending_rows(inner, cutoff);
-    inner
-        .segments
-        .persist(&rows, cutoff, inner.settings.max_bytes, inner.settings_len)?;
-    inner.pending.clear();
-    inner.last_persist = Instant::now();
-    inner.segments.sync_publication()
 }
 
 pub(super) fn persist_ram_only(inner: &mut Inner, now: i64) -> Result<(), TrafficError> {

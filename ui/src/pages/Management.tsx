@@ -26,7 +26,7 @@ export function Management() {
   const openwrt = useOpenwrt()
   const tabs: Array<{ value: Tab; label: string; icon: typeof Package }> = [
     { value: 'core', label: t('coreTab'), icon: Package },
-    ...(openwrt ? [{ value: 'storage' as const, label: t('dataStorageTab'), icon: HardDrive }] : []),
+    { value: 'storage', label: t('dataStorageTab'), icon: HardDrive },
     { value: 'maintenance', label: t('backupAndUpdateTab'), icon: Archive },
     { value: 'console', label: t('consoleTab'), icon: MonitorCog },
   ]

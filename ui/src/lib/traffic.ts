@@ -1,6 +1,11 @@
 export type TrafficDimension = 'device' | 'user' | 'host' | 'outbound' | 'process'
 
-export type StorageMediaKind = 'tmpfs' | 'system_overlay' | 'external_disk' | 'unknown'
+export type StorageMediaKind =
+  | 'tmpfs'
+  | 'system_overlay'
+  | 'local_disk'
+  | 'external_disk'
+  | 'unknown'
 
 export interface TrafficMissingRange {
   from: number

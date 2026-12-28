@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -34,16 +33,6 @@ impl TrafficStore {
         }
     }
 
-    pub(crate) async fn initialize(self: &Arc<Self>, path: PathBuf, ceiling: Option<u64>) {
-        let opened = tokio::task::spawn_blocking(move || Inner::open(&path, ceiling))
-            .await
-            .map_err(TrafficError::Task)
-            .and_then(|result| result);
-        if let Err(error) = self.blocking(move |store| store.publish(opened)).await {
-            tracing::error!(%error, "failed to publish traffic history");
-        }
-    }
-
     pub(crate) async fn initialize_openwrt(self: &Arc<Self>, layout: Layout) {
         let opened = tokio::task::spawn_blocking(move || Inner::open_openwrt(layout))
             .await
@@ -51,6 +40,16 @@ impl TrafficStore {
             .and_then(|result| result);
         if let Err(error) = self.blocking(move |store| store.publish(opened)).await {
             tracing::error!(%error, "failed to publish OpenWrt traffic history");
+        }
+    }
+
+    pub(crate) async fn initialize_desktop(self: &Arc<Self>, layout: Layout) {
+        let opened = tokio::task::spawn_blocking(move || Inner::open_desktop(layout))
+            .await
+            .map_err(TrafficError::Task)
+            .and_then(|result| result);
+        if let Err(error) = self.blocking(move |store| store.publish(opened)).await {
+            tracing::error!(%error, "failed to publish traffic history");
         }
     }
 

@@ -148,22 +148,25 @@ impl TrafficStore {
     pub(crate) fn apply_storage_config(&self, next: &StorageConfig) {
         if let Ok(mut guard) = self.lock()
             && let Ok(inner) = guard.ready()
-            && let Some(ow) = inner.openwrt.as_mut()
         {
-            let dir_changed = ow.storage_config.data_dir != next.data_dir;
-            ow.storage_config = next.clone();
-            if dir_changed {
-                ow.last_disk_watermark = None;
-                ow.disk_bytes = 0;
+            if let Some(ow) = inner.openwrt.as_mut() {
+                let dir_changed = ow.storage_config.data_dir != next.data_dir;
+                ow.storage_config = next.clone();
+                if dir_changed {
+                    ow.last_disk_watermark = None;
+                    ow.disk_bytes = 0;
+                }
+                let media = inspect_storage_target(&ow.layout, next).media_kind;
+                ow.last_error = if media == StorageMediaKind::Tmpfs {
+                    None
+                } else {
+                    verify_ready_for_background(&ow.layout, next)
+                        .err()
+                        .map(|e| e.to_string())
+                };
+            } else if inner.desktop.is_some() {
+                super::desktop_policy::apply_desktop_storage_config(inner, next);
             }
-            let media = inspect_storage_target(&ow.layout, next).media_kind;
-            ow.last_error = if media == StorageMediaKind::Tmpfs {
-                None
-            } else {
-                verify_ready_for_background(&ow.layout, next)
-                    .err()
-                    .map(|e| e.to_string())
-            };
         }
         self.schedule_notify.notify_waiters();
     }
@@ -175,7 +178,12 @@ impl TrafficStore {
 
     pub(crate) fn disk_save_interval(&self) -> Option<Duration> {
         let mut guard = self.lock().ok()?;
-        let ow = guard.ready().ok()?.openwrt.as_ref()?;
+        let inner = guard.ready().ok()?;
+        if let Some(dt) = inner.desktop.as_ref() {
+            let secs = dt.storage_config.stats_save_interval_seconds;
+            return (secs > 0).then(|| Duration::from_secs(secs));
+        }
+        let ow = inner.openwrt.as_ref()?;
         if inspect_storage_target(&ow.layout, &ow.storage_config).media_kind
             == StorageMediaKind::Tmpfs
         {
@@ -189,7 +197,11 @@ impl TrafficStore {
         self.lock()
             .ok()
             .and_then(|mut g| {
-                let ow = g.ready().ok()?.openwrt.as_ref()?;
+                let inner = g.ready().ok()?;
+                if let Some(dt) = inner.desktop.as_ref() {
+                    return Some(dt.storage_config.save_stats_on_shutdown);
+                }
+                let ow = inner.openwrt.as_ref()?;
                 let is_tmpfs = inspect_storage_target(&ow.layout, &ow.storage_config).media_kind
                     == StorageMediaKind::Tmpfs;
                 Some(!is_tmpfs && ow.storage_config.save_stats_on_shutdown)
@@ -461,6 +473,9 @@ impl TrafficStore {
                 ow.missing_ranges.clear();
                 ow.last_disk_watermark = None;
                 ow.disk_bytes = 0;
+            }
+            if let Some(dt) = inner.desktop.as_mut() {
+                dt.missing_ranges.clear();
             }
             result
         })

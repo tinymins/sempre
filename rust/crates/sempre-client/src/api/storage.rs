@@ -91,32 +91,15 @@ async fn put_storage(
 }
 
 async fn flush_storage(State(state): State<Arc<AppState>>) -> Response {
-    let flushed = if state.manager.store().layout().openwrt {
-        match state.traffic.sync_ram_to_disk().await {
-            Ok(wrote) => wrote,
-            Err(TrafficError::MountGuard(error)) => return map_mount_error(&error),
-            Err(error) => {
-                return api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "STORAGE_FLUSH_FAILED",
-                    error.to_string(),
-                );
-            }
-        }
-    } else {
-        match state
-            .traffic
-            .blocking(crate::traffic_history::TrafficStore::flush)
-            .await
-        {
-            Ok(()) => true,
-            Err(error) => {
-                return api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "STORAGE_FLUSH_FAILED",
-                    error.to_string(),
-                );
-            }
+    let flushed = match state.traffic.flush_managed_to_disk().await {
+        Ok(wrote) => wrote,
+        Err(TrafficError::MountGuard(error)) => return map_mount_error(&error),
+        Err(error) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "STORAGE_FLUSH_FAILED",
+                error.to_string(),
+            );
         }
     };
 
