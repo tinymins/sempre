@@ -90,7 +90,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
         if candidates.is_empty() {
             return Ok(false);
         }
-        let _gate = self.runtime_rules_gate.lock().await;
+        let gate = self.runtime_rules_gate.lock().await;
         if let Some(candidate) = candidates.get("geoip-cn")
             && let Some(intent) = &plan.transparent.cn_routes
         {
@@ -135,6 +135,8 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
             // Narrow the union above to the accepted snapshot.
             self.cn_rules_changed.notify_one();
         }
+        drop(gate);
+        crate::subscription_retention::prune_unused_artifacts(self);
         Ok(true)
     }
 }

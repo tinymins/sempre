@@ -143,4 +143,8 @@ impl ManagerError {
             _ => None,
         }
     }
+
+    pub fn state_committed(&self) -> bool {
+        matches!(self, Self::State(error) if error.is_committed())
+    }
 }

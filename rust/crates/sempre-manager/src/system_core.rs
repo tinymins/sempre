@@ -1,7 +1,7 @@
 //! `OpenWrt` gets sing-box from a release package or the firmware, so Sempre adopts that
 //! binary instead of downloading.
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -66,6 +66,10 @@ impl<R: VersionRunner> Manager<R> {
             .layout()
             .core_binary(FIRMWARE_CORE, None, &version);
         link_core(binary, &link)?;
+        let current = self.store.read()?;
+        if firmware_core_already_recorded(&current, &version) {
+            return Ok(());
+        }
         let mut stale = Vec::new();
         self.store.update(|document| {
             stale = record_firmware_core(document, &version);
@@ -95,15 +99,39 @@ fn system_core_binary(layout: &Layout) -> Option<PathBuf> {
 }
 
 fn link_core(binary: &Path, link: &Path) -> Result<(), ManagerError> {
+    #[cfg(unix)]
+    if fs::read_link(link).ok().as_deref() == Some(binary) {
+        return Ok(());
+    }
     let directory = link.parent().map_or_else(PathBuf::new, Path::to_path_buf);
-    fs::create_dir_all(&directory)
-        .map_err(|error| ManagerError::io("create firmware core directory", error))?;
+    if !directory.is_dir() {
+        fs::create_dir_all(&directory)
+            .map_err(|error| ManagerError::io("create firmware core directory", error))?;
+    }
     match fs::remove_file(link) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(ManagerError::io("replace firmware core link", error)),
     }
     symlink(binary, link).map_err(|error| ManagerError::io("link firmware core", error))
+}
+
+fn firmware_core_already_recorded(document: &Document, version: &str) -> bool {
+    let Some(core) = document.cores.get(FIRMWARE_CORE) else {
+        return false;
+    };
+    let source = &core.default;
+    let has_stale = source
+        .installed
+        .iter()
+        .any(|(installed, item)| installed != version && item.source == FIRMWARE_SOURCE);
+    !has_stale
+        && source
+            .installed
+            .get(version)
+            .is_some_and(|item| item.source == FIRMWARE_SOURCE)
+        && source.channels.get(STABLE).map(String::as_str) == Some(version)
+        && document.selected.is_some()
 }
 
 #[cfg(unix)]

@@ -34,6 +34,8 @@ mod network_automation;
 mod network_settings;
 mod openwrt_capture;
 mod openwrt_limits;
+#[cfg(test)]
+mod openwrt_zero_write_tests;
 mod pending_changes;
 mod private_access_status;
 mod process;
@@ -50,6 +52,8 @@ mod startup_task;
 mod subscription;
 mod subscription_catalog;
 mod subscription_mutation;
+mod subscription_refresh;
+mod subscription_retention;
 mod subscription_tools;
 mod supervisor;
 mod system_core;
@@ -163,14 +167,8 @@ impl<R: VersionRunner> Manager<R> {
             store.layout().dns_query_history.clone(),
             store.layout().manager_log.clone(),
             initial_profile,
+            store.layout().openwrt,
         )?);
-        // A router already resolves through dnsmasq and the configuration's DNS inbound.
-        if store.layout().openwrt && dns_settings.read().enabled {
-            dns_settings.replace(DnsSettings {
-                enabled: false,
-                ..dns_settings.read()
-            })?;
-        }
         let network_settings = Arc::new(network_settings::NetworkSettingsStore::open(
             store.layout().network_settings.clone(),
         )?);

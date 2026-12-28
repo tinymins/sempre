@@ -31,11 +31,11 @@ impl<R: VersionRunner> Manager<R> {
             ManagerError::InvalidOperation(format!("encode DNS frontend policy: {error}"))
         })?;
         data.push(b'\n');
-        sempre_state::write_atomic(
-            &self.store.layout().dns_frontend_policy(config_hash),
-            &data,
-            0o600,
-        )
-        .map_err(|error| ManagerError::io("write DNS frontend policy", error))
+        let path = self.store.layout().dns_frontend_policy(config_hash);
+        if std::fs::read(&path).ok().as_deref() == Some(data.as_slice()) {
+            return Ok(());
+        }
+        sempre_state::write_atomic(&path, &data, 0o600)
+            .map_err(|error| ManagerError::io("write DNS frontend policy", error))
     }
 }

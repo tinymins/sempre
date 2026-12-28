@@ -57,7 +57,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
         result
     }
 
-    async fn run_supervisor_with_grace(
+    pub(crate) async fn run_supervisor_with_grace(
         &self,
         shutdown: watch::Receiver<bool>,
         startup_grace: Duration,

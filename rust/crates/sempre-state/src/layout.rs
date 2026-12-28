@@ -30,7 +30,11 @@ pub struct Layout {
     pub home: PathBuf,
     pub logs: PathBuf,
     pub runtime: PathBuf,
+    pub runtime_state: PathBuf,
+    pub volatile_cache: PathBuf,
     pub core_data: PathBuf,
+    pub storage_config: PathBuf,
+    pub traffic_settings: PathBuf,
     pub capture_release: PathBuf,
     pub capture_settings: PathBuf,
     pub capture_cn_list: PathBuf,
@@ -227,6 +231,7 @@ impl Layout {
             &home.join("sempre"),
         );
         layout.openwrt = true;
+        layout.volatile_cache = volatile.join("cache");
         layout.core_data = home.join("core-data");
         layout.endpoint = runtime.join("endpoint.json");
         layout.traffic_history = runtime.join("traffic-history");
@@ -236,13 +241,13 @@ impl Layout {
 
     pub fn ensure(&self) -> Result<(), LayoutError> {
         for directory in self.directories() {
-            fs::create_dir_all(directory).map_err(|source| LayoutError::CreateDirectory {
-                path: directory.to_path_buf(),
-                source,
-            })?;
-            secure_private_directory(directory)?;
+            ensure_private_directory(directory)?;
         }
         Ok(())
+    }
+
+    pub fn ensure_runtime_directory(&self) -> Result<(), LayoutError> {
+        ensure_private_directory(&self.runtime)
     }
 
     /// Records that the daemon must withdraw transparent capture when it next exits.
@@ -264,11 +269,7 @@ impl Layout {
             .instance_lock
             .parent()
             .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(directory).map_err(|source| LayoutError::CreateDirectory {
-            path: directory.to_path_buf(),
-            source,
-        })?;
-        secure_private_directory(directory)
+        ensure_private_directory(directory)
     }
 
     pub fn core_version_dir(&self, core: &str, repository: Option<&str>, version: &str) -> PathBuf {
@@ -370,7 +371,11 @@ impl Layout {
             home: home.to_path_buf(),
             logs: logs.to_path_buf(),
             runtime: runtime.to_path_buf(),
+            runtime_state: runtime.join("runtime.json"),
+            volatile_cache: runtime.join("cache"),
             core_data: runtime.to_path_buf(),
+            storage_config: home.join("storage.json"),
+            traffic_settings: home.join("traffic-settings.json"),
             capture_release: runtime.join("capture-release"),
             capture_settings: home.join("capture.json"),
             capture_cn_list: home.join("cn_ip.txt"),
@@ -441,9 +446,24 @@ fn executable_name(name: &str) -> String {
     }
 }
 
+fn ensure_private_directory(directory: &Path) -> Result<(), LayoutError> {
+    if !directory.is_dir() {
+        fs::create_dir_all(directory).map_err(|source| LayoutError::CreateDirectory {
+            path: directory.to_path_buf(),
+            source,
+        })?;
+    }
+    secure_private_directory(directory)
+}
+
 #[cfg(unix)]
 fn secure_private_directory(path: &Path) -> Result<(), LayoutError> {
     use std::os::unix::fs::PermissionsExt as _;
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && (metadata.permissions().mode() & 0o777) == 0o700
+    {
+        return Ok(());
+    }
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|source| {
         LayoutError::CreateDirectory {
             path: path.to_path_buf(),

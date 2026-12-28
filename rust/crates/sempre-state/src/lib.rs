@@ -5,10 +5,12 @@ mod migrations;
 mod model;
 mod pending;
 mod rollback;
+mod runtime_store;
 mod schema_migration;
 mod store;
 
-pub use atomic::{sync_directory, write_atomic};
+pub use atomic::{AtomicWriteError, sync_directory, write_atomic, write_atomic_tracked, write_atomic_volatile};
+pub use runtime_store::VolatileState;
 pub use json_shape::{JsonShapeError, validate_json_shape};
 pub use layout::{
     Layout, LayoutError, Mode, PORTABLE_MARKER, openwrt_host, portable_marker_enabled,

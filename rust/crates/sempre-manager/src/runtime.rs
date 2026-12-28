@@ -207,7 +207,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
     }
 
     fn record_runtime_preparation_failure(&self, error: &ManagerError) -> Result<(), ManagerError> {
-        self.store.update(|document| {
+        let apply = |document: &mut Document| {
             let now = Utc::now();
             document.last_error = Some(format!("prepare runtime configuration: {error}"));
             document.runtime.last_error = Some(error.to_string());
@@ -219,7 +219,12 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
             });
             document.runtime.last_transition = Some(now);
             Ok(())
-        })?;
+        };
+        if self.store.layout().openwrt {
+            self.store.update_volatile_best_effort(apply)?;
+        } else {
+            self.store.update(apply)?;
+        }
         Ok(())
     }
 }

@@ -7,7 +7,51 @@ use std::{
 #[cfg(unix)]
 use std::fs::File;
 
+pub enum AtomicWriteError {
+    BeforeReplace(io::Error),
+    AfterReplace(io::Error),
+}
+
+impl AtomicWriteError {
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::BeforeReplace(error) | Self::AfterReplace(error) => error,
+        }
+    }
+}
+
 pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    write_atomic_tracked(path, data, mode).map_err(AtomicWriteError::into_io)
+}
+
+pub fn write_atomic_tracked(path: &Path, data: &[u8], mode: u32) -> Result<(), AtomicWriteError> {
+    let parent = path.parent().ok_or_else(|| {
+        AtomicWriteError::BeforeReplace(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "atomic path has no parent",
+        ))
+    })?;
+    fs::create_dir_all(parent).map_err(AtomicWriteError::BeforeReplace)?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".sempre-write-")
+        .tempfile_in(parent)
+        .map_err(AtomicWriteError::BeforeReplace)?;
+    temporary
+        .write_all(data)
+        .map_err(AtomicWriteError::BeforeReplace)?;
+    set_permissions(temporary.path(), mode).map_err(AtomicWriteError::BeforeReplace)?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(AtomicWriteError::BeforeReplace)?;
+    temporary
+        .persist(path)
+        .map_err(|error| AtomicWriteError::BeforeReplace(error.error))?;
+    sync_directory(parent).map_err(AtomicWriteError::AfterReplace)
+}
+
+/// Atomically replaces a file in RAM-backed runtime storage without fsyncing flash metadata.
+pub fn write_atomic_volatile(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "atomic path has no parent"))?;
@@ -17,9 +61,8 @@ pub fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
         .tempfile_in(parent)?;
     temporary.write_all(data)?;
     set_permissions(temporary.path(), mode)?;
-    temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|error| error.error)?;
-    sync_directory(parent)
+    Ok(())
 }
 
 #[cfg(unix)]

@@ -3,20 +3,21 @@ use std::{collections::HashMap, env, time::Duration};
 use chrono::{DateTime, Utc};
 use reqwest::{Client, Proxy, redirect::Policy};
 use sempre_converter::{Source, SourceSnapshot};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{SubscriptionError, SubscriptionStore};
 
+mod cache;
 mod observation;
 mod resource_route;
 mod rule_sets;
 mod source_proxy;
+use cache::CacheEntry;
 pub use observation::FetchObservation;
 use observation::download_once;
 pub use resource_route::{ResourceRoute, ResourceRoutes};
-pub use rule_sets::RuleSetSnapshot;
+pub use rule_sets::{RuleSetSnapshot, rule_set_cache_key};
 pub use source_proxy::SourceProxyRoute;
 
 const DEFAULT_USER_AGENT: &str = "clash.meta";
@@ -33,15 +34,6 @@ pub struct FetchResult {
 pub struct FetchInspection {
     pub result: Result<FetchResult, SubscriptionError>,
     pub observation: FetchObservation,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct CacheEntry {
-    url: String,
-    user_agent: String,
-    fetch_mode: String,
-    snapshot_hash: String,
-    fetched_at: DateTime<Utc>,
 }
 
 #[derive(Clone)]
@@ -120,13 +112,7 @@ impl Fetcher {
         let mut source = source;
         let user_agent = defaulted(&source.user_agent, DEFAULT_USER_AGENT).to_owned();
         let fetch_mode = extra_string(&source, "fetch_mode", DEFAULT_FETCH_MODE).to_owned();
-        let proxy_id = extra_string(&source, "proxy_id", "");
-        // Sources without a proxy keep the cache entries they already have.
-        let key = if proxy_id.is_empty() {
-            format!("{}\0{user_agent}\0{fetch_mode}", source.url)
-        } else {
-            format!("{}\0{user_agent}\0{fetch_mode}\0{proxy_id}", source.url)
-        };
+        let key = source_cache_key(&source);
         let cached = self.read_cache(&key).ok();
         let ttl = extra_i64(&source, "cache_ttl_minutes").max(0);
         if !force
@@ -187,7 +173,7 @@ impl Fetcher {
                     fetched_at: Utc::now(),
                 };
                 if persist {
-                    self.write_cache(&key, &entry)?;
+                    self.write_cache_if_changed(&key, cached.as_ref(), &entry)?;
                 }
                 set_metadata(&mut source, &entry, "downloaded", None);
                 Ok(result(source, text, &hash, false))
@@ -330,19 +316,6 @@ impl Fetcher {
             last_observation,
         ))
     }
-
-    fn read_cache(&self, key: &str) -> Result<CacheEntry, SubscriptionError> {
-        let data =
-            std::fs::read(self.store.cache_path(key)).map_err(SubscriptionError::ReadCache)?;
-        serde_json::from_slice(&data).map_err(SubscriptionError::DecodeCache)
-    }
-
-    fn write_cache(&self, key: &str, entry: &CacheEntry) -> Result<(), SubscriptionError> {
-        let mut data = serde_json::to_vec_pretty(entry).map_err(SubscriptionError::EncodeCache)?;
-        data.push(b'\n');
-        sempre_state::write_atomic(&self.store.cache_path(key), &data, 0o600)
-            .map_err(SubscriptionError::WriteCache)
-    }
 }
 
 fn client(proxy: Option<Proxy>) -> Result<Client, SubscriptionError> {
@@ -430,6 +403,22 @@ fn set_metadata(source: &mut Source, entry: &CacheEntry, status: &str, error: Op
         "last_error".into(),
         Value::String(error.unwrap_or_default().into()),
     );
+}
+
+pub fn source_cache_key(source: &Source) -> String {
+    let user_agent = defaulted(&source.user_agent, DEFAULT_USER_AGENT);
+    let fetch_mode = extra_string(source, "fetch_mode", DEFAULT_FETCH_MODE);
+    let proxy_id = extra_string(source, "proxy_id", "");
+    // Sources without a proxy keep the cache entries they already have.
+    if proxy_id.is_empty() {
+        format!("{}\0{user_agent}\0{fetch_mode}", source.url)
+    } else {
+        format!("{}\0{user_agent}\0{fetch_mode}\0{proxy_id}", source.url)
+    }
+}
+
+pub fn rule_provider_cache_key(url: &str) -> String {
+    format!("{url}\0{DEFAULT_USER_AGENT}\0{DEFAULT_FETCH_MODE}")
 }
 
 fn defaulted<'a>(value: &'a str, fallback: &'a str) -> &'a str {

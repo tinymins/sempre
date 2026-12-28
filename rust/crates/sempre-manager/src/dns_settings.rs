@@ -116,19 +116,35 @@ impl DnsSettingsStore {
         query_path: PathBuf,
         log_path: PathBuf,
         initial_profile: &Profile,
+        openwrt: bool,
     ) -> Result<Self, ManagerError> {
-        let mut settings = match fs::read(&path) {
-            Ok(data) => decode_settings(&data)?,
+        let settings = match fs::read(&path) {
+            Ok(data) => {
+                let (decoded, migrated) = decode_settings(&data)?;
+                let mut normalized = decoded.clone();
+                crate::dns_routing::normalize(&mut normalized);
+                // A router already resolves through dnsmasq and the configuration's DNS inbound.
+                if openwrt && normalized.enabled {
+                    normalized.enabled = false;
+                }
+                validate(&normalized)?;
+                if migrated || normalized != decoded {
+                    write(&path, &normalized)?;
+                }
+                normalized
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let settings = DnsSettings::from_profile(initial_profile);
+                let mut settings = DnsSettings::from_profile(initial_profile);
+                if openwrt {
+                    settings.enabled = false;
+                }
+                crate::dns_routing::normalize(&mut settings);
+                validate(&settings)?;
                 write(&path, &settings)?;
                 settings
             }
             Err(error) => return Err(ManagerError::io("read DNS settings", error)),
         };
-        crate::dns_routing::normalize(&mut settings);
-        validate(&settings)?;
-        write(&path, &settings)?;
         let history = QueryHistory::open(query_path, settings.query_log_max_entries, log_path)
             .map_err(|error| ManagerError::io("open DNS query history", error))?;
         let (live_tap, _) = tokio::sync::broadcast::channel(256);
@@ -237,16 +253,17 @@ impl DnsRuntimePolicy for DnsSettingsStore {
     }
 }
 
-fn decode_settings(data: &[u8]) -> Result<DnsSettings, ManagerError> {
+fn decode_settings(data: &[u8]) -> Result<(DnsSettings, bool), ManagerError> {
     let value = serde_json::from_slice::<Value>(data)
         .map_err(|error| ManagerError::InvalidOperation(format!("decode DNS settings: {error}")))?;
     match value.get("schema").and_then(Value::as_u64) {
         Some(version) if version == u64::from(SCHEMA_VERSION) => serde_json::from_value(value)
+            .map(|settings| (settings, false))
             .map_err(|error| {
                 ManagerError::InvalidOperation(format!("decode DNS settings: {error}"))
             }),
-        Some(2) => migrate_v2(value),
-        Some(1) => migrate_legacy(value),
+        Some(2) => migrate_v2(value).map(|settings| (settings, true)),
+        Some(1) => migrate_legacy(value).map(|settings| (settings, true)),
         version => Err(ManagerError::InvalidOperation(format!(
             "DNS settings schema {} is not supported",
             version.map_or_else(|| "missing".into(), |value| value.to_string())

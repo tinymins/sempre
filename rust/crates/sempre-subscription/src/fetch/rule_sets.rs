@@ -1,4 +1,6 @@
-use std::{io, net::SocketAddr, path::PathBuf};
+use std::{fs, io, net::SocketAddr, path::PathBuf};
+
+use sha2::{Digest, Sha256};
 
 use super::{
     CacheEntry, DEFAULT_FETCH_MODE, DEFAULT_USER_AGENT, FetchResult, Fetcher, Proxy, Source,
@@ -61,19 +63,30 @@ impl Fetcher {
         url: &str,
         format: &str,
     ) -> Result<Option<RuleSetSnapshot>, SubscriptionError> {
-        let entry = match self.read_cache(&rule_set_key(url, format)) {
+        let key = rule_set_key(url, format);
+        let entry = match self.read_cache(&key) {
             Ok(entry) => entry,
             Err(SubscriptionError::ReadCache(error)) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(None);
             }
             Err(error) => return Err(error),
         };
+        let path = self.store.cache_path(&key).with_extension("rules");
+        if self.store.layout().openwrt {
+            let content = fs::read(&path).map_err(SubscriptionError::ReadSnapshot)?;
+            if format!("{:x}", Sha256::digest(&content)) != entry.snapshot_hash {
+                return Err(SubscriptionError::SnapshotIntegrity {
+                    hash: entry.snapshot_hash,
+                });
+            }
+            return Ok(Some(RuleSetSnapshot {
+                path,
+                content,
+                fetched_at: entry.fetched_at,
+            }));
+        }
         let content = self.store.read_blob(&entry.snapshot_hash)?;
-        let path = self
-            .store
-            .cache_path(&rule_set_key(url, format))
-            .with_extension("rules");
-        if std::fs::read(&path).ok().as_deref() != Some(content.as_slice()) {
+        if fs::read(&path).ok().as_deref() != Some(content.as_slice()) {
             sempre_state::write_atomic(&path, &content, 0o600)
                 .map_err(SubscriptionError::WriteCache)?;
         }
@@ -118,6 +131,27 @@ impl Fetcher {
         &self,
         content: Vec<u8>,
     ) -> Result<RuleSetSnapshot, SubscriptionError> {
+        if self.store.layout().openwrt {
+            if content.len() > crate::MAX_SOURCE_SIZE {
+                return Err(SubscriptionError::SourceTooLarge {
+                    limit: crate::MAX_SOURCE_SIZE,
+                });
+            }
+            let hash = format!("{:x}", Sha256::digest(&content));
+            let path = self
+                .store
+                .layout()
+                .volatile_cache
+                .join("rule-candidates")
+                .join(hash);
+            sempre_state::write_atomic_volatile(&path, &content, 0o600)
+                .map_err(SubscriptionError::WriteSnapshot)?;
+            return Ok(RuleSetSnapshot {
+                path,
+                content,
+                fetched_at: Utc::now(),
+            });
+        }
         let hash = self.store.save_blob(&content)?;
         Ok(RuleSetSnapshot {
             path: self.store.blob_path(&hash),
@@ -132,16 +166,27 @@ impl Fetcher {
         format: &str,
         snapshot: &RuleSetSnapshot,
     ) -> Result<(), SubscriptionError> {
-        let snapshot_hash = self.store.save_blob(&snapshot.content)?;
         let key = rule_set_key(url, format);
+        let existing = self.read_cache(&key).ok();
+        let snapshot_hash = if self.store.layout().openwrt {
+            if snapshot.content.len() > crate::MAX_SOURCE_SIZE {
+                return Err(SubscriptionError::SourceTooLarge {
+                    limit: crate::MAX_SOURCE_SIZE,
+                });
+            }
+            format!("{:x}", Sha256::digest(&snapshot.content))
+        } else {
+            self.store.save_blob(&snapshot.content)?
+        };
         let path = self.store.cache_path(&key).with_extension("rules");
         // Keep a stable path so the running core can watch validated updates.
-        if std::fs::read(&path).ok().as_deref() != Some(snapshot.content.as_slice()) {
+        if fs::read(&path).ok().as_deref() != Some(snapshot.content.as_slice()) {
             sempre_state::write_atomic(&path, &snapshot.content, 0o600)
                 .map_err(SubscriptionError::WriteCache)?;
         }
-        self.write_cache(
+        self.write_cache_if_changed(
             &key,
+            existing.as_ref(),
             &CacheEntry {
                 url: url.into(),
                 user_agent: DEFAULT_USER_AGENT.into(),
@@ -149,8 +194,20 @@ impl Fetcher {
                 snapshot_hash,
                 fetched_at: snapshot.fetched_at,
             },
-        )
+        )?;
+        if self.store.layout().openwrt
+            && snapshot
+                .path
+                .starts_with(&self.store.layout().volatile_cache)
+        {
+            let _ = fs::remove_file(&snapshot.path);
+        }
+        Ok(())
     }
+}
+
+pub fn rule_set_cache_key(url: &str, format: &str) -> String {
+    rule_set_key(url, format)
 }
 
 fn rule_set_key(url: &str, format: &str) -> String {

@@ -407,7 +407,9 @@ impl CaptureController {
             "#!/bin/sh\nexec {} --system capture reapply\n",
             executable.display()
         );
-        write(&self.include, body.as_bytes(), 0o755)?;
+        if !file_matches(&self.include, body.as_bytes(), 0o755) {
+            write(&self.include, body.as_bytes(), 0o755)?;
+        }
         let path = self.include.display().to_string();
         let current = self
             .runner
@@ -435,6 +437,22 @@ impl CaptureController {
         )?;
         Ok(())
     }
+}
+
+fn file_matches(path: &Path, expected: &[u8], mode: u32) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if (metadata.permissions().mode() & 0o777) != mode {
+            return false;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    metadata.len() == expected.len() as u64 && fs::read(path).ok().as_deref() == Some(expected)
 }
 
 fn write(path: &Path, data: &[u8], mode: u32) -> Result<(), TransparentError> {

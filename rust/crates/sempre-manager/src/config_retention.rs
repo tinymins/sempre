@@ -26,12 +26,19 @@ pub(crate) fn prune_superseded_configs(store: &Store) -> Result<(), ManagerError
     let Ok(cores) = fs::read_dir(directory) else {
         return Ok(());
     };
+    let mut live_hashes = HashSet::new();
     for core in cores.flatten() {
         let name = core.file_name();
         let kept = retained_hashes(&document, &name.to_string_lossy());
         prune_core(&core.path(), &kept)
             .map_err(|error| ManagerError::io("remove superseded configuration", error))?;
+        collect_hashes(&core.path(), &mut live_hashes);
     }
+    for hash in document.configs.values() {
+        live_hashes.insert(hash.clone());
+    }
+    prune_dns_frontend_policies(&store.layout().dns_frontend, &live_hashes)
+        .map_err(|error| ManagerError::io("remove superseded DNS frontend policy", error))?;
     Ok(())
 }
 
@@ -82,6 +89,45 @@ fn prune_core(directory: &Path, kept: &HashSet<&str>) -> std::io::Result<()> {
             for file in files {
                 fs::remove_file(file)?;
             }
+        }
+    }
+    Ok(())
+}
+
+fn collect_hashes(directory: &Path, out: &mut HashSet<String>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let hash = name.split('.').next().unwrap_or_default();
+        if hash.len() == HASH_LENGTH && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            out.insert(hash.to_owned());
+        }
+    }
+}
+
+fn prune_dns_frontend_policies(directory: &Path, kept: &HashSet<String>) -> std::io::Result<()> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(hash) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        if hash.len() == HASH_LENGTH
+            && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && !kept.contains(hash)
+        {
+            fs::remove_file(path)?;
         }
     }
     Ok(())

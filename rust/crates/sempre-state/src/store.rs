@@ -13,7 +13,8 @@ use fs2::FileExt as _;
 use thiserror::Error;
 
 use crate::{
-    Document, Layout, LayoutError, MigrationError, StateValidationError, migrations, write_atomic,
+    AtomicWriteError, Document, Layout, LayoutError, MigrationError, StateValidationError,
+    VolatileState, migrations, runtime_store, write_atomic_tracked,
 };
 
 #[derive(Debug, Error)]
@@ -36,14 +37,22 @@ pub enum StateError {
     Encode(#[source] serde_json::Error),
     #[error("write state: {0}")]
     Write(#[source] io::Error),
+    #[error("synchronize state directory after commit: {0}")]
+    PostCommitSync(#[source] io::Error),
     #[error("another Sempre instance is already running")]
     AlreadyRunning,
+}
+
+impl StateError {
+    pub const fn is_committed(&self) -> bool {
+        matches!(self, Self::PostCommitSync(_))
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Store {
     layout: Layout,
-    cache: Arc<Mutex<Option<CachedDocument>>>,
+    cache: Arc<Mutex<StoreCache>>,
 }
 
 /// State files are replaced by rename, so a changed file always has a new identity,
@@ -56,10 +65,22 @@ struct FileStamp {
     inode: u64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct StoreStamp {
+    state: FileStamp,
+    runtime: Option<FileStamp>,
+}
+
 #[derive(Debug)]
 struct CachedDocument {
-    stamp: FileStamp,
+    stamp: StoreStamp,
     document: Document,
+}
+
+#[derive(Debug, Default)]
+struct StoreCache {
+    cached: Option<CachedDocument>,
+    fallback_volatile: Option<VolatileState>,
 }
 
 pub struct Lease {
@@ -84,53 +105,82 @@ impl Store {
             if self.layout.state.exists() {
                 let data = fs::read(&self.layout.state).map_err(StateError::Read)?;
                 let migration = migrations::run(&data)?;
+                let mut document = migration.document;
                 if migration.changed {
-                    self.write_unlocked(&migration.document)?;
+                    let stored = if self.layout.openwrt {
+                        runtime_store::persistent_projection(&document)
+                    } else {
+                        document.clone()
+                    };
+                    self.write_persistent_tracked(&stored)?;
                 }
-                Ok(migration.document)
+                if self.layout.openwrt {
+                    let volatile = runtime_store::read_volatile(&self.layout.runtime_state)
+                        .unwrap_or_default();
+                    volatile.apply_to(&mut document);
+                }
+                self.cache_document(&document);
+                Ok(document)
             } else {
                 let document = Document::default();
-                self.write_unlocked(&document)?;
+                self.write_persistent_tracked(&document)?;
+                self.cache_document(&document);
                 Ok(document)
             }
         })
     }
 
     pub fn read(&self) -> Result<Document, StateError> {
-        if let Some(stamp) = self.stamp()
+        if let Some(stamp) = self.store_stamp()
             && let Some(cached) = self.cached(&stamp)
         {
             return Ok(cached);
         }
         self.with_lock(|| {
-            let stamp = self.stamp();
-            let document = self.read_unlocked()?;
-            if let (Some(stamp), Ok(mut cache)) = (stamp, self.cache.lock()) {
-                *cache = Some(CachedDocument {
-                    stamp,
-                    document: document.clone(),
-                });
-            }
+            let document = self.read_merged_unlocked()?;
+            self.cache_document(&document);
             Ok(document)
         })
     }
 
-    fn cached(&self, stamp: &FileStamp) -> Option<Document> {
+    fn cached(&self, stamp: &StoreStamp) -> Option<Document> {
         let cache = self.cache.lock().ok()?;
+        if cache.fallback_volatile.is_some() {
+            return None;
+        }
         cache
+            .cached
             .as_ref()
             .filter(|cached| cached.stamp == *stamp)
             .map(|cached| cached.document.clone())
     }
 
-    fn stamp(&self) -> Option<FileStamp> {
-        let metadata = fs::metadata(&self.layout.state).ok()?;
-        Some(FileStamp {
-            length: metadata.len(),
-            modified: metadata.modified().ok(),
-            #[cfg(unix)]
-            inode: std::os::unix::fs::MetadataExt::ino(&metadata),
-        })
+    fn cache_document(&self, document: &Document) {
+        if let (Some(stamp), Ok(mut cache)) = (self.store_stamp(), self.cache.lock()) {
+            cache.cached = Some(CachedDocument {
+                stamp,
+                document: document.clone(),
+            });
+        }
+    }
+
+    fn set_fallback_volatile(&self, fallback: Option<VolatileState>) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.fallback_volatile = fallback;
+            if cache.fallback_volatile.is_some() {
+                cache.cached = None;
+            }
+        }
+    }
+
+    fn store_stamp(&self) -> Option<StoreStamp> {
+        let state = file_stamp(&self.layout.state)?;
+        let runtime = if self.layout.openwrt {
+            file_stamp(&self.layout.runtime_state)
+        } else {
+            None
+        };
+        Some(StoreStamp { state, runtime })
     }
 
     pub fn update<F>(&self, update: F) -> Result<Document, StateError>
@@ -143,28 +193,106 @@ impl Store {
         })
     }
 
+    /// Records non-critical volatile telemetry (failure counts, last check status) without
+    /// aborting the caller when volatile tmpfs is temporarily out of space.
+    pub fn update_volatile_best_effort<F>(&self, update: F) -> Result<Document, StateError>
+    where
+        F: FnOnce(&mut Document) -> Result<(), StateValidationError>,
+    {
+        self.update_inner(true, |document| {
+            update(document)?;
+            Ok(())
+        })
+    }
+
     pub fn update_checked<E, F>(&self, update: F) -> Result<Document, E>
     where
         E: From<StateError>,
         F: FnOnce(&mut Document) -> Result<(), E>,
     {
+        self.update_inner(false, update)
+    }
+
+    fn update_inner<E, F>(&self, best_effort_volatile: bool, update: F) -> Result<Document, E>
+    where
+        E: From<StateError>,
+        F: FnOnce(&mut Document) -> Result<(), E>,
+    {
+        self.layout
+            .ensure_runtime_directory()
+            .map_err(StateError::from)
+            .map_err(E::from)?;
         let file = open_lock(&self.layout.state_lock).map_err(E::from)?;
         file.lock_exclusive()
             .map_err(StateError::Lock)
             .map_err(E::from)?;
-        let result = (|| {
-            let mut document = self.read_unlocked()?;
-            update(&mut document)?;
-            document.updated_at = Utc::now();
-            document
-                .validate()
-                .map_err(StateError::from)
-                .map_err(E::from)?;
-            self.write_unlocked(&document)?;
-            Ok(document)
-        })();
+        let result = self.apply_update_locked(best_effort_volatile, update);
         let _ = file.unlock();
         result
+    }
+
+    fn apply_update_locked<E, F>(
+        &self,
+        best_effort_volatile: bool,
+        update: F,
+    ) -> Result<Document, E>
+    where
+        E: From<StateError>,
+        F: FnOnce(&mut Document) -> Result<(), E>,
+    {
+        let before = self.read_merged_unlocked().map_err(E::from)?;
+        let mut document = before.clone();
+        update(&mut document)?;
+        document
+            .validate()
+            .map_err(StateError::from)
+            .map_err(E::from)?;
+        migrations::validate_ledger(&document.applied_migrations)
+            .map_err(StateError::from)
+            .map_err(E::from)?;
+
+        if !self.layout.openwrt {
+            document.updated_at = Utc::now();
+            self.write_persistent_tracked(&document).map_err(E::from)?;
+            self.cache_document(&document);
+            return Ok(document);
+        }
+
+        let persistent_changed = !runtime_store::same_persistent_fields(&before, &document);
+        let next_volatile = VolatileState::from_document(&document);
+        let volatile_changed = VolatileState::from_document(&before) != next_volatile;
+        let mut post_commit_sync_error = None;
+
+        if persistent_changed {
+            document.updated_at = Utc::now();
+            let persistent = runtime_store::persistent_projection(&document);
+            match self.write_persistent_tracked(&persistent) {
+                Ok(()) => {}
+                Err(StateError::PostCommitSync(error)) => {
+                    post_commit_sync_error = Some(error);
+                }
+                Err(error) => return Err(E::from(error)),
+            }
+        }
+
+        if volatile_changed {
+            match runtime_store::write_volatile(&self.layout.runtime_state, &next_volatile) {
+                Ok(()) => self.set_fallback_volatile(None),
+                Err(error) => {
+                    if persistent_changed || best_effort_volatile {
+                        self.set_fallback_volatile(Some(next_volatile));
+                    } else {
+                        return Err(E::from(error));
+                    }
+                }
+            }
+        }
+
+        self.cache_document(&document);
+        if let Some(error) = post_commit_sync_error {
+            return Err(E::from(StateError::PostCommitSync(error)));
+        }
+        Ok(document)
     }
 
     pub fn acquire_instance(&self) -> Result<Lease, StateError> {
@@ -176,14 +304,14 @@ impl Store {
     }
 
     pub fn acquire_operation(&self) -> Result<Lease, StateError> {
-        self.layout.ensure()?;
+        self.layout.ensure_runtime_directory()?;
         let file = open_lock(&self.layout.operation_lock)?;
         file.lock_exclusive().map_err(StateError::Lock)?;
         Ok(Lease { file })
     }
 
     pub fn try_acquire_operation(&self) -> Result<Option<Lease>, StateError> {
-        self.layout.ensure()?;
+        self.layout.ensure_runtime_directory()?;
         let file = open_lock(&self.layout.operation_lock)?;
         match file.try_lock_exclusive() {
             Ok(()) => Ok(Some(Lease { file })),
@@ -193,7 +321,7 @@ impl Store {
     }
 
     pub fn try_acquire_config(&self) -> Result<Option<Lease>, StateError> {
-        self.layout.ensure()?;
+        self.layout.ensure_runtime_directory()?;
         let file = open_lock(&self.layout.config_lock)?;
         match file.try_lock_exclusive() {
             Ok(()) => Ok(Some(Lease { file })),
@@ -203,7 +331,7 @@ impl Store {
     }
 
     pub fn acquire_config(&self) -> Result<Lease, StateError> {
-        self.layout.ensure()?;
+        self.layout.ensure_runtime_directory()?;
         let file = open_lock(&self.layout.config_lock)?;
         file.lock_exclusive().map_err(StateError::Lock)?;
         Ok(Lease { file })
@@ -213,6 +341,7 @@ impl Store {
         &self,
         action: impl FnOnce() -> Result<T, StateError>,
     ) -> Result<T, StateError> {
+        self.layout.ensure_runtime_directory()?;
         let file = open_lock(&self.layout.state_lock)?;
         file.lock_exclusive().map_err(StateError::Lock)?;
         let result = action();
@@ -220,7 +349,27 @@ impl Store {
         result
     }
 
-    fn read_unlocked(&self) -> Result<Document, StateError> {
+    fn read_merged_unlocked(&self) -> Result<Document, StateError> {
+        let mut document = self.read_persistent_unlocked()?;
+        if self.layout.openwrt {
+            let fallback = self
+                .cache
+                .lock()
+                .ok()
+                .and_then(|cache| cache.fallback_volatile.clone());
+            if let Some(volatile) = fallback {
+                volatile.apply_to(&mut document);
+            } else {
+                let volatile =
+                    runtime_store::read_volatile(&self.layout.runtime_state).unwrap_or_default();
+                volatile.apply_to(&mut document);
+            }
+        }
+        document.validate()?;
+        Ok(document)
+    }
+
+    fn read_persistent_unlocked(&self) -> Result<Document, StateError> {
         let data = fs::read(&self.layout.state).map_err(StateError::Read)?;
         let document: Document = serde_json::from_slice(&data).map_err(StateError::Decode)?;
         document.validate()?;
@@ -228,12 +377,15 @@ impl Store {
         Ok(document)
     }
 
-    fn write_unlocked(&self, document: &Document) -> Result<(), StateError> {
+    fn write_persistent_tracked(&self, document: &Document) -> Result<(), StateError> {
         document.validate()?;
         migrations::validate_ledger(&document.applied_migrations)?;
         let mut data = serde_json::to_vec_pretty(document).map_err(StateError::Encode)?;
         data.push(b'\n');
-        write_atomic(&self.layout.state, &data, 0o600).map_err(StateError::Write)
+        write_atomic_tracked(&self.layout.state, &data, 0o600).map_err(|error| match error {
+            AtomicWriteError::BeforeReplace(source) => StateError::Write(source),
+            AtomicWriteError::AfterReplace(source) => StateError::PostCommitSync(source),
+        })
     }
 }
 
@@ -241,6 +393,16 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let _ = self.file.unlock();
     }
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        length: metadata.len(),
+        modified: metadata.modified().ok(),
+        #[cfg(unix)]
+        inode: std::os::unix::fs::MetadataExt::ino(&metadata),
+    })
 }
 
 /// Windows reports a held lock with its own error code instead of `WouldBlock`.

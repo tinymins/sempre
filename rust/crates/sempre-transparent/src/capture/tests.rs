@@ -403,3 +403,24 @@ async fn front_dns_falls_back_to_core_dns_until_listener_arrives() {
         0x53, 0x45, 0x81, 0x82, 0, 1, 0, 0, 0, 0, 0, 0
     ]));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unchanged_firewall_include_with_matching_mode_is_not_rewritten() {
+    let fixture = fixture(false);
+    let candidate = intent();
+    fixture.controller.apply(&candidate).await.unwrap();
+    let include = fixture.root.path().join(".sempre/firewall.include");
+    let sentinel =
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&include)
+        .unwrap()
+        .set_modified(sentinel)
+        .unwrap();
+
+    fixture.controller.apply(&candidate).await.unwrap();
+    let modified = std::fs::metadata(&include).unwrap().modified().unwrap();
+    assert_eq!(modified, sentinel);
+}

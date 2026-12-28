@@ -16,6 +16,14 @@ impl SubscriptionStore {
         Self { layout }
     }
 
+    pub fn layout(&self) -> &sempre_state::Layout {
+        &self.layout
+    }
+
+    pub fn cache_key_hash(key: &str) -> String {
+        format!("{:x}", Sha256::digest(key.as_bytes()))
+    }
+
     pub fn initialize(&self) -> Result<Catalog, SubscriptionError> {
         self.with_lock(|| {
             if self.layout.subscription_catalog.exists() {
@@ -81,27 +89,41 @@ impl SubscriptionStore {
     }
 
     pub fn clear_cache(&self) -> Result<(), SubscriptionError> {
-        let entries = match fs::read_dir(&self.layout.subscription_cache) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(SubscriptionError::ReadCache(error)),
-        };
-        for entry in entries {
-            let entry = entry.map_err(SubscriptionError::ReadCache)?;
-            if entry
-                .file_type()
-                .map_err(SubscriptionError::ReadCache)?
-                .is_file()
-            {
-                fs::remove_file(entry.path()).map_err(SubscriptionError::WriteCache)?;
+        for directory in [
+            self.layout.subscription_cache.clone(),
+            self.layout.volatile_cache.join("subscriptions"),
+            self.layout.volatile_cache.join("rule-candidates"),
+        ] {
+            let entries = match fs::read_dir(&directory) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(SubscriptionError::ReadCache(error)),
+            };
+            for entry in entries {
+                let entry = entry.map_err(SubscriptionError::ReadCache)?;
+                if entry
+                    .file_type()
+                    .map_err(SubscriptionError::ReadCache)?
+                    .is_file()
+                {
+                    fs::remove_file(entry.path()).map_err(SubscriptionError::WriteCache)?;
+                }
             }
         }
         Ok(())
     }
 
     pub(crate) fn cache_path(&self, key: &str) -> std::path::PathBuf {
-        let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let hash = Self::cache_key_hash(key);
         self.layout.subscription_cache.join(format!("{hash}.json"))
+    }
+
+    pub(crate) fn volatile_cache_path(&self, key: &str) -> std::path::PathBuf {
+        let hash = Self::cache_key_hash(key);
+        self.layout
+            .volatile_cache
+            .join("subscriptions")
+            .join(format!("{hash}.json"))
     }
 
     pub(crate) fn blob_path(&self, hash: &str) -> std::path::PathBuf {
@@ -112,9 +134,13 @@ impl SubscriptionStore {
         &self,
         action: impl FnOnce() -> Result<T, SubscriptionError>,
     ) -> Result<T, SubscriptionError> {
-        fs::create_dir_all(&self.layout.subscriptions).map_err(SubscriptionError::Write)?;
-        fs::create_dir_all(&self.layout.subscription_blobs)
-            .map_err(SubscriptionError::WriteSnapshot)?;
+        if !self.layout.subscriptions.is_dir() {
+            fs::create_dir_all(&self.layout.subscriptions).map_err(SubscriptionError::Write)?;
+        }
+        if !self.layout.subscription_blobs.is_dir() {
+            fs::create_dir_all(&self.layout.subscription_blobs)
+                .map_err(SubscriptionError::WriteSnapshot)?;
+        }
         let file = open_lock(&self.layout.subscription_lock)?;
         file.lock_exclusive().map_err(SubscriptionError::Lock)?;
         let result = action();
@@ -149,7 +175,9 @@ fn clear_derived_configuration(catalog: &mut Catalog) {
 }
 
 fn open_lock(path: &Path) -> Result<File, SubscriptionError> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent()
+        && !parent.is_dir()
+    {
         fs::create_dir_all(parent).map_err(SubscriptionError::Write)?;
     }
     OpenOptions::new()

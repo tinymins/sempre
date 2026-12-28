@@ -3,7 +3,7 @@ mod dns_settings_update;
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use sempre_converter::{
     CompileRequest, CompileResult, Diagnostic, FieldDiff, Profile, Target, compile_with_overlay,
     dns_frontend_policy, parse_subscription,
@@ -11,9 +11,10 @@ use sempre_converter::{
 use sempre_state::{Document, PendingConfigField};
 use sempre_subscription::{Catalog, SubscriptionError};
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
+pub(crate) use crate::subscription_refresh::{find_profile, record_compilation};
 use crate::{CoreChange, Manager, ManagerError, ValidationRunner, VersionRunner};
 
 #[derive(Clone, Debug, Serialize)]
@@ -217,6 +218,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
             &rendered.render,
             now,
         )?;
+        crate::subscription_retention::prune_after_operation(self);
         if active {
             change.message = "subscription profile refreshed, compiled, and staged".into();
         }
@@ -431,71 +433,12 @@ pub(crate) fn validate_source_content(content: &str) -> Result<(), SubscriptionE
     Ok(())
 }
 
-pub(crate) fn find_profile<'a>(
-    catalog: &'a Catalog,
-    id: &str,
-) -> Result<&'a Profile, ManagerError> {
-    catalog
-        .profiles
-        .iter()
-        .find(|profile| profile.id == id)
-        .ok_or_else(|| ManagerError::ProfileNotFound(id.into()))
-}
-
 pub(crate) fn profile_mode(profile: &Profile) -> &str {
     profile
         .extra
         .get("mode")
         .and_then(Value::as_str)
         .unwrap_or("local")
-}
-
-pub(crate) fn record_compilation(
-    store: &sempre_subscription::SubscriptionStore,
-    original: &Profile,
-    updated: Profile,
-    render: &SubscriptionRender,
-    now: DateTime<Utc>,
-) -> Result<(), ManagerError> {
-    store.update(|catalog| {
-        let item = catalog
-            .profiles
-            .iter_mut()
-            .find(|item| item.id == original.id)
-            .ok_or_else(|| SubscriptionError::Invalid("profile was not found".into()))?;
-        if item.revision != original.revision {
-            return Err(SubscriptionError::Invalid(
-                "subscription profile changed while compiling; retry the command".into(),
-            ));
-        }
-        item.sources = updated.sources;
-        if profile_mode(original) == "remote" {
-            item.local_proxy = updated.local_proxy;
-            item.transparent_proxy = updated.transparent_proxy;
-            item.management_api = updated.management_api;
-            if let Some(remote) = updated.extra.get("remote") {
-                item.extra.insert("remote".into(), remote.clone());
-            }
-        }
-        item.extra.insert("last_check".into(), json!(now));
-        item.extra
-            .insert("last_result".into(), json!("configuration compiled"));
-        if item.extra.get("last_config_hash") != Some(&json!(render.artifact_hash)) {
-            item.extra.insert("last_change".into(), json!(now));
-        }
-        item.extra
-            .insert("last_config_hash".into(), json!(render.artifact_hash));
-        item.extra.insert(
-            "last_runtime_validated".into(),
-            json!(render.runtime_validated),
-        );
-        item.extra
-            .insert("last_compiler_target".into(), json!(render.format));
-        item.extra
-            .insert("last_compiler_warnings".into(), json!(render.warnings));
-        Ok(())
-    })?;
-    Ok(())
 }
 
 #[cfg(test)]

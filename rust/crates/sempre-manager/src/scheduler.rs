@@ -166,11 +166,16 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
 
     fn record_subscription_failure(&self, id: &str, error: &str) -> Result<(), ManagerError> {
         let now = Utc::now();
-        self.store.update(|document| {
+        let apply = |document: &mut sempre_state::Document| {
             document.subscription.last_check = Some(now);
             document.subscription.last_result = Some("update failed".into());
             Ok(())
-        })?;
+        };
+        if self.store.layout().openwrt {
+            self.store.update_volatile_best_effort(apply)?;
+            return Ok(());
+        }
+        self.store.update(apply)?;
         self.subscriptions.update(|catalog| {
             let profile = catalog
                 .profiles

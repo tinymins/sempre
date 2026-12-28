@@ -252,7 +252,9 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
             Ok(())
         });
         if let Err(error) = update {
-            prepared.discard();
+            if !error.state_committed() {
+                prepared.discard();
+            }
             return Err(error);
         }
         change.message = if change.changed {
