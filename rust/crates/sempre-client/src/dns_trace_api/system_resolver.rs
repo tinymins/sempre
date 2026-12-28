@@ -28,6 +28,7 @@ pub(crate) async fn discover_primary_system_nameserver() -> Option<String> {
     None
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn parse_macos_scutil_primary_ns(scutil_out: &str) -> Option<String> {
     let mut in_scoped = false;
     let mut host: Option<String> = None;
