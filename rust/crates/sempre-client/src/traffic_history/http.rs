@@ -60,6 +60,11 @@ async fn update_settings(
             "INVALID_TRAFFIC_SETTINGS",
             error.to_string(),
         ),
+        Err(TrafficError::MountGuard(error)) => api::api_error(
+            StatusCode::CONFLICT,
+            "STORAGE_UNAVAILABLE",
+            error.to_string(),
+        ),
         Err(error) => internal_error(&error),
     }
 }

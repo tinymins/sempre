@@ -99,11 +99,11 @@ impl StorageConfig {
             },
             save_stats_on_shutdown: true,
             traffic_memory_max_bytes: DEFAULT_TRAFFIC_MEMORY_MAX_BYTES,
-            traffic_disk_max_bytes: Some(if layout.openwrt {
-                DEFAULT_TRAFFIC_DISK_MAX_BYTES
+            traffic_disk_max_bytes: if layout.openwrt {
+                Some(DEFAULT_TRAFFIC_DISK_MAX_BYTES)
             } else {
-                DEFAULT_DESKTOP_TRAFFIC_DISK_MAX_BYTES
-            }),
+                default_desktop_traffic_disk_max_bytes(layout)
+            },
             bound_store_id: None,
         }
     }
@@ -266,6 +266,33 @@ impl StorageConfigStore {
 
 pub(crate) fn volatile_root(layout: &Layout) -> &Path {
     layout.runtime.parent().unwrap_or(&layout.runtime)
+}
+
+fn default_desktop_traffic_disk_max_bytes(layout: &Layout) -> Option<u64> {
+    for candidate in [
+        layout.traffic_history.join("settings.json"),
+        layout.traffic_history.with_extension("json"),
+    ] {
+        let Ok(bytes) = fs::read(&candidate) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
+        let Some(max_field) = parsed
+            .get("max_bytes")
+            .or_else(|| parsed.pointer("/settings/max_bytes"))
+        else {
+            continue;
+        };
+        if max_field.is_null() {
+            return None;
+        }
+        if let Some(limit) = max_field.as_u64() {
+            return Some(limit.clamp(MIN_TRAFFIC_DISK_MAX_BYTES, MAX_TRAFFIC_DISK_MAX_BYTES));
+        }
+    }
+    Some(DEFAULT_DESKTOP_TRAFFIC_DISK_MAX_BYTES)
 }
 
 pub(crate) fn is_reserved_system_directory(path: &Path) -> bool {

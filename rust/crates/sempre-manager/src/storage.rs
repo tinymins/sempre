@@ -37,6 +37,12 @@ struct RuntimeStorageState {
     remote_cache_path_override: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct PreparedStorageUpdate {
+    pub config: StorageConfig,
+    pub dir_changed: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct CoreStorageStatus {
     pub config: StorageConfig,
@@ -108,11 +114,11 @@ impl<R: VersionRunner> Manager<R> {
         })
     }
 
-    pub fn update_storage_config(
+    pub fn prepare_storage_config(
         &self,
         mut candidate: StorageConfig,
         rebind: bool,
-    ) -> Result<CoreStorageStatus, ManagerError> {
+    ) -> Result<PreparedStorageUpdate, ManagerError> {
         let layout = self.store.layout();
         let previous = StorageConfigStore::read(layout)?;
         let previous_dir = StorageConfig::normalize_data_dir(&previous.data_dir);
@@ -126,8 +132,18 @@ impl<R: VersionRunner> Manager<R> {
         };
         candidate.validate()?;
         prepare_and_bind(layout, &mut candidate, rebind)?;
-        StorageConfigStore::save(layout, &candidate)?;
+        Ok(PreparedStorageUpdate {
+            config: candidate,
+            dir_changed,
+        })
+    }
 
+    pub fn commit_storage_config(
+        &self,
+        prepared: &PreparedStorageUpdate,
+    ) -> Result<CoreStorageStatus, ManagerError> {
+        let layout = self.store.layout();
+        StorageConfigStore::save(layout, &prepared.config)?;
         let was_degraded = if let Ok(mut guard) = self.storage_runtime.state.lock() {
             let was = guard.degraded;
             guard.degraded = false;
@@ -136,10 +152,19 @@ impl<R: VersionRunner> Manager<R> {
         } else {
             false
         };
-        if dir_changed || was_degraded {
+        if prepared.dir_changed || was_degraded {
             self.request_runtime_reload();
         }
         self.storage_status()
+    }
+
+    pub fn update_storage_config(
+        &self,
+        candidate: StorageConfig,
+        rebind: bool,
+    ) -> Result<CoreStorageStatus, ManagerError> {
+        let prepared = self.prepare_storage_config(candidate, rebind)?;
+        self.commit_storage_config(&prepared)
     }
 
     pub(crate) async fn resolve_core_working_directory(

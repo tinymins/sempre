@@ -226,26 +226,64 @@ pub(super) fn build_desktop_persistence_view(inner: &Inner) -> Option<TrafficPer
     })
 }
 
-pub(super) fn apply_desktop_storage_config(inner: &mut Inner, next: &StorageConfig) {
+pub(super) fn apply_desktop_storage_config(
+    inner: &mut Inner,
+    next: &StorageConfig,
+) -> Result<(), TrafficError> {
     let Some(dt) = inner.desktop.as_mut() else {
-        return;
+        return Ok(());
     };
-    dt.storage_config = next.clone();
-    let custom = next.uses_custom_data_dir(&dt.layout);
-    if custom && let Err(err) = verify_ready_for_background(&dt.layout, next) {
+    if next.uses_custom_data_dir(&dt.layout)
+        && let Err(err) = verify_ready_for_background(&dt.layout, next)
+    {
         dt.last_error = Some(err.to_string());
-        return;
+        return Err(TrafficError::MountGuard(err));
     }
     let next_dir = next.effective_traffic_dir(&dt.layout);
-    if (dt.degraded || dt.active_dir != next_dir)
-        && fs::create_dir_all(&next_dir).is_ok()
-        && let Ok(opened) = Segments::open(&next_dir)
+    if dt.degraded || dt.active_dir != next_dir {
+        if let Err(err) = fs::create_dir_all(&next_dir) {
+            dt.last_error = Some(err.to_string());
+            return Err(err.into());
+        }
+        match Segments::open(&next_dir) {
+            Ok(opened) => {
+                inner.segments = opened;
+                dt.active_dir = next_dir;
+                dt.degraded = false;
+            }
+            Err(err) => {
+                dt.last_error = Some(err.to_string());
+                return Err(err);
+            }
+        }
+    }
+    dt.storage_config = next.clone();
+    dt.last_error = None;
+    Ok(())
+}
+
+pub(super) fn verify_desktop_mutation_ready(inner: &mut Inner) -> Result<(), TrafficError> {
+    let Some(dt) = inner.desktop.as_mut() else {
+        return Ok(());
+    };
+    if let Ok(latest) = StorageConfigStore::read(&dt.layout) {
+        dt.storage_config = latest;
+    }
+    if dt.storage_config.uses_custom_data_dir(&dt.layout)
+        && let Err(err) = verify_ready_for_background(&dt.layout, &dt.storage_config)
     {
-        inner.segments = opened;
-        dt.active_dir = next_dir;
+        dt.last_error = Some(err.to_string());
+        return Err(TrafficError::MountGuard(err));
+    }
+    let target_dir = dt.storage_config.effective_traffic_dir(&dt.layout);
+    if dt.degraded || dt.active_dir != target_dir {
+        fs::create_dir_all(&target_dir)?;
+        inner.segments = Segments::open(&target_dir)?;
+        dt.active_dir = target_dir;
         dt.degraded = false;
     }
     dt.last_error = None;
+    Ok(())
 }
 
 pub(super) fn update_desktop_settings(
@@ -260,30 +298,22 @@ pub(super) fn update_desktop_settings(
         replace_metadata(inner.segments.root(), SETTINGS_FILE, &compact)?;
         inner.segments.settings_replaced()?;
     }
+    if let Some(dt) = inner.desktop.as_mut()
+        && !dt.layout.storage_config.is_file()
+    {
+        dt.storage_config.traffic_disk_max_bytes = settings.max_bytes;
+    }
     inner.settings = settings;
     inner.settings_len = compact.len() as u64;
     persist_desktop_locked(inner, now).map(|_| ())
 }
 
 pub(super) fn persist_desktop_locked(inner: &mut Inner, now: i64) -> Result<bool, TrafficError> {
-    if let Some(dt) = inner.desktop.as_mut() {
-        if let Ok(latest) = StorageConfigStore::read(&dt.layout) {
-            dt.storage_config = latest;
-        }
-        if dt.storage_config.uses_custom_data_dir(&dt.layout)
-            && let Err(err) = verify_ready_for_background(&dt.layout, &dt.storage_config)
-        {
-            dt.last_error = Some(err.to_string());
-            evict_pending_for_ram_budget(inner);
-            return Err(TrafficError::MountGuard(err));
-        }
-        let target_dir = dt.storage_config.effective_traffic_dir(&dt.layout);
-        if dt.degraded || dt.active_dir != target_dir {
-            fs::create_dir_all(&target_dir)?;
-            inner.segments = Segments::open(&target_dir)?;
-            dt.active_dir = target_dir;
-            dt.degraded = false;
-        }
+    if inner.desktop.is_some()
+        && let Err(err) = verify_desktop_mutation_ready(inner)
+    {
+        evict_pending_for_ram_budget(inner);
+        return Err(err);
     }
 
     let cutoff = traffic_rotation::storage_cutoff(&inner.settings, now).unwrap_or(i64::MIN);

@@ -101,7 +101,7 @@ pub use sempre_bundle::DeployComponent;
 pub use sempre_bundle::Export as BundleExport;
 pub use service_deploy::uninstall_system_service;
 pub use startup_task::{StartupLogEntry, StartupTask};
-pub use storage::{CoreStorageStatus, degraded_core_workdir};
+pub use storage::{CoreStorageStatus, PreparedStorageUpdate, degraded_core_workdir};
 pub use subscription::SubscriptionRender;
 pub use subscription_tools::{
     ProfileDebugProgress, ProfileDebugResult, ProfileDebugSource, SourceInspection,

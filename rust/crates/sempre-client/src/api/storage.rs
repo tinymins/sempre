@@ -78,14 +78,30 @@ async fn put_storage(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateStorageRequest>,
 ) -> Response {
-    match state
+    let prepared = match state
         .manager
-        .update_storage_config(payload.config, payload.rebind)
+        .prepare_storage_config(payload.config, payload.rebind)
     {
-        Ok(status) => {
-            state.traffic.apply_storage_config(&status.config);
-            Json(build_response(&state, status, None)).into_response()
+        Ok(prepared) => prepared,
+        Err(error) => return map_manager_error(error),
+    };
+    match state
+        .traffic
+        .apply_storage_config(prepared.config.clone())
+        .await
+    {
+        Ok(()) => {}
+        Err(TrafficError::MountGuard(error)) => return map_mount_error(&error),
+        Err(error) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "STORAGE_ERROR",
+                error.to_string(),
+            );
         }
+    }
+    match state.manager.commit_storage_config(&prepared) {
+        Ok(status) => Json(build_response(&state, status, None)).into_response(),
         Err(error) => map_manager_error(error),
     }
 }

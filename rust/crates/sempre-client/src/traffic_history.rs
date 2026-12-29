@@ -293,6 +293,7 @@ impl TrafficStore {
         let mut state = self.lock()?;
         let inner = state.ready()?;
         traffic_rotation::validate(&settings)?;
+        desktop_policy::verify_desktop_mutation_ready(inner)?;
         let cutoff = traffic_rotation::storage_cutoff(&inner.settings, now).unwrap_or(i64::MIN);
         let settings_len = inner.settings_len;
         inner.segments.persist(&[], cutoff, None, settings_len)?;

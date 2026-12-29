@@ -145,30 +145,40 @@ fn merge_ram_with_disk(
 }
 
 impl TrafficStore {
-    pub(crate) fn apply_storage_config(&self, next: &StorageConfig) {
-        if let Ok(mut guard) = self.lock()
-            && let Ok(inner) = guard.ready()
-        {
-            if let Some(ow) = inner.openwrt.as_mut() {
-                let dir_changed = ow.storage_config.data_dir != next.data_dir;
-                ow.storage_config = next.clone();
-                if dir_changed {
-                    ow.last_disk_watermark = None;
-                    ow.disk_bytes = 0;
+    pub(crate) async fn apply_storage_config(
+        self: &Arc<Self>,
+        next: StorageConfig,
+    ) -> Result<(), TrafficError> {
+        let _disk_guard = self.disk_lock.lock().await;
+        let outcome = self
+            .blocking(move |store| {
+                let mut guard = store.lock()?;
+                let inner = guard.ready()?;
+                if let Some(ow) = inner.openwrt.as_mut() {
+                    let media = inspect_storage_target(&ow.layout, &next).media_kind;
+                    if media != StorageMediaKind::Tmpfs
+                        && let Err(err) = verify_ready_for_background(&ow.layout, &next)
+                    {
+                        ow.last_error = Some(err.to_string());
+                        return Err(TrafficError::MountGuard(err));
+                    }
+                    let dir_changed = ow.storage_config.data_dir != next.data_dir;
+                    ow.storage_config = next;
+                    if dir_changed {
+                        ow.last_disk_watermark = None;
+                        ow.disk_bytes = 0;
+                    }
+                    ow.last_error = None;
+                } else if inner.desktop.is_some() {
+                    super::desktop_policy::apply_desktop_storage_config(inner, &next)?;
                 }
-                let media = inspect_storage_target(&ow.layout, next).media_kind;
-                ow.last_error = if media == StorageMediaKind::Tmpfs {
-                    None
-                } else {
-                    verify_ready_for_background(&ow.layout, next)
-                        .err()
-                        .map(|e| e.to_string())
-                };
-            } else if inner.desktop.is_some() {
-                super::desktop_policy::apply_desktop_storage_config(inner, next);
-            }
+                Ok(())
+            })
+            .await;
+        if outcome.is_ok() {
+            self.schedule_notify.notify_waiters();
         }
-        self.schedule_notify.notify_waiters();
+        outcome
     }
 
     pub(crate) fn persistence_info(&self) -> Option<super::TrafficPersistenceView> {
@@ -465,6 +475,7 @@ impl TrafficStore {
         self.blocking(|store| {
             let mut state = store.lock()?;
             let inner = state.ready()?;
+            super::desktop_policy::verify_desktop_mutation_ready(inner)?;
             let result = inner.segments.clear();
             if inner.segments.empty() {
                 inner.pending.clear();
