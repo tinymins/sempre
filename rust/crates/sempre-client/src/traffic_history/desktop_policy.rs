@@ -2,7 +2,8 @@ use std::{collections::HashMap, fs, path::PathBuf, sync::Arc, time::Instant};
 
 use chrono::Utc;
 use sempre_state::{
-    Layout, StorageConfig, StorageConfigStore, inspect_storage_target, verify_ready_for_background,
+    Layout, StorageConfig, StorageConfigStore, StorageMediaKind, inspect_storage_target,
+    verify_ready_for_background,
 };
 
 use super::{
@@ -226,12 +227,16 @@ pub(super) fn build_desktop_persistence_view(inner: &Inner) -> Option<TrafficPer
     })
 }
 
-pub(super) fn apply_desktop_storage_config(
+pub(crate) struct StagedStorageSwitch {
+    desktop_segments: Option<(PathBuf, Segments)>,
+}
+
+fn prepare_desktop_storage_switch(
     inner: &mut Inner,
     next: &StorageConfig,
-) -> Result<(), TrafficError> {
+) -> Result<Option<(PathBuf, Segments)>, TrafficError> {
     let Some(dt) = inner.desktop.as_mut() else {
-        return Ok(());
+        return Ok(None);
     };
     if next.uses_custom_data_dir(&dt.layout)
         && let Err(err) = verify_ready_for_background(&dt.layout, next)
@@ -245,21 +250,15 @@ pub(super) fn apply_desktop_storage_config(
             dt.last_error = Some(err.to_string());
             return Err(err.into());
         }
-        match Segments::open(&next_dir) {
-            Ok(opened) => {
-                inner.segments = opened;
-                dt.active_dir = next_dir;
-                dt.degraded = false;
-            }
+        return match Segments::open(&next_dir) {
+            Ok(opened) => Ok(Some((next_dir, opened))),
             Err(err) => {
                 dt.last_error = Some(err.to_string());
-                return Err(err);
+                Err(err)
             }
-        }
+        };
     }
-    dt.storage_config = next.clone();
-    dt.last_error = None;
-    Ok(())
+    Ok(None)
 }
 
 pub(super) fn verify_desktop_mutation_ready(inner: &mut Inner) -> Result<(), TrafficError> {
@@ -345,6 +344,67 @@ pub(super) fn persist_desktop_locked(inner: &mut Inner, now: i64) -> Result<bool
 }
 
 impl TrafficStore {
+    pub(crate) async fn lock_storage_update(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.disk_lock.lock().await
+    }
+
+    pub(crate) async fn prepare_storage_switch_locked(
+        self: &Arc<Self>,
+        next: StorageConfig,
+    ) -> Result<StagedStorageSwitch, TrafficError> {
+        self.blocking(move |store| {
+            let mut guard = store.lock()?;
+            let inner = guard.ready()?;
+            if let Some(ow) = inner.openwrt.as_mut() {
+                let media = inspect_storage_target(&ow.layout, &next).media_kind;
+                if media != StorageMediaKind::Tmpfs
+                    && let Err(err) = verify_ready_for_background(&ow.layout, &next)
+                {
+                    ow.last_error = Some(err.to_string());
+                    return Err(TrafficError::MountGuard(err));
+                }
+                return Ok(StagedStorageSwitch {
+                    desktop_segments: None,
+                });
+            }
+            let desktop_segments = prepare_desktop_storage_switch(inner, &next)?;
+            Ok(StagedStorageSwitch { desktop_segments })
+        })
+        .await
+    }
+
+    pub(crate) async fn commit_storage_switch_locked(
+        self: &Arc<Self>,
+        next: StorageConfig,
+        staged: StagedStorageSwitch,
+    ) {
+        let _ = self
+            .blocking(move |store| {
+                let mut guard = store.lock()?;
+                let inner = guard.ready()?;
+                if let Some(ow) = inner.openwrt.as_mut() {
+                    let dir_changed = ow.storage_config.data_dir != next.data_dir;
+                    ow.storage_config = next;
+                    if dir_changed {
+                        ow.last_disk_watermark = None;
+                        ow.disk_bytes = 0;
+                    }
+                    ow.last_error = None;
+                } else if let Some(dt) = inner.desktop.as_mut() {
+                    if let Some((next_dir, opened)) = staged.desktop_segments {
+                        inner.segments = opened;
+                        dt.active_dir = next_dir;
+                        dt.degraded = false;
+                    }
+                    dt.storage_config = next;
+                    dt.last_error = None;
+                }
+                Ok(())
+            })
+            .await;
+        self.schedule_notify.notify_waiters();
+    }
+
     pub(crate) fn maintain_desktop_ram_now(&self) -> Result<(), TrafficError> {
         if let super::startup::StoreState::Ready(inner) = &mut *self.lock()? {
             evict_pending_for_ram_budget(inner);

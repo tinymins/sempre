@@ -113,10 +113,26 @@ export function StorageSettingsPanel() {
     { value: UNLIMITED_DISK, label: zh ? '不限' : 'Unlimited' },
   ]
 
-  const cacheLocationLabel =
-    data.core_cache_enabled === false
-      ? zh ? '当前配置未启用 (cache_file.enabled = false)' : 'Disabled in active config (cache_file.enabled = false)'
+  const activeCore = data.active_core ?? 'sing-box'
+  const supportsCoreCacheDb = activeCore === 'sing-box'
+  const cacheLocationLabel = !supportsCoreCacheDb
+    ? zh
+      ? `当前核心 (${activeCore}) 不使用 sing-box cache.db`
+      : `Not used by active core (${activeCore})`
+    : data.core_cache_enabled === false
+      ? zh
+        ? '当前配置未启用 (cache_file.enabled = false)'
+        : 'Disabled in active config (cache_file.enabled = false)'
       : data.effective_core_cache_path ?? `${data.effective_core_workdir}/cache.db`
+  const cacheStatusLabel = !supportsCoreCacheDb
+    ? zh
+      ? '当前核心不适用'
+      : 'N/A for active core'
+    : data.core_cache_enabled === false
+      ? zh
+        ? '未启用'
+        : 'Disabled'
+      : formatBytes(data.core_cache_bytes)
 
   return (
     <div className="space-y-5">
@@ -135,7 +151,7 @@ export function StorageSettingsPanel() {
             { label: zh ? '存储介质' : 'Detected media', children: <span className="flex items-center gap-2">{mediaTag(data.inspection.media_kind, zh)}{data.inspection.filesystem ? <span className="font-mono text-xs text-[var(--muted)]">{data.inspection.filesystem}</span> : null}</span> },
             { label: zh ? '可用空间' : 'Available space', children: data.inspection.available_bytes != null ? formatBytes(data.inspection.available_bytes) : '—' },
             { label: zh ? '实际核心工作目录 (-D)' : 'Effective core workdir (-D)', children: <span className="font-mono text-xs break-all">{data.effective_core_workdir}</span> },
-            { label: zh ? 'cache.db 状态' : 'cache.db status', children: data.core_cache_enabled === false ? (zh ? '未启用' : 'Disabled') : formatBytes(data.core_cache_bytes) },
+            { label: zh ? 'cache.db 状态' : 'cache.db status', children: cacheStatusLabel },
             { label: zh ? '流量内存缓冲 / 待落盘' : 'Traffic RAM / unsynced', children: data.traffic_persistence ? `${formatBytes(data.traffic_persistence.ram_bytes)} / ${formatBytes(data.traffic_persistence.unsynced_bytes)}` : '—' },
             { label: zh ? '流量已落盘占用' : 'Traffic disk usage', children: data.traffic_persistence ? formatBytes(data.traffic_persistence.disk_bytes) : '—' },
           ]}

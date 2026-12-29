@@ -31,6 +31,7 @@ struct UpdateStorageRequest {
 #[derive(Serialize)]
 struct StorageApiResponse {
     openwrt: bool,
+    active_core: String,
     config: StorageConfig,
     inspection: StorageInspection,
     core_degraded: bool,
@@ -51,6 +52,7 @@ fn build_response(
 ) -> StorageApiResponse {
     StorageApiResponse {
         openwrt: state.manager.store().layout().openwrt,
+        active_core: core.active_core,
         config: core.config,
         inspection: core.inspection,
         core_degraded: core.core_degraded,
@@ -78,6 +80,7 @@ async fn put_storage(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<UpdateStorageRequest>,
 ) -> Response {
+    let _update_guard = state.traffic.lock_storage_update().await;
     let prepared = match state
         .manager
         .prepare_storage_config(payload.config, payload.rebind)
@@ -85,12 +88,12 @@ async fn put_storage(
         Ok(prepared) => prepared,
         Err(error) => return map_manager_error(error),
     };
-    match state
+    let staged = match state
         .traffic
-        .apply_storage_config(prepared.config.clone())
+        .prepare_storage_switch_locked(prepared.config.clone())
         .await
     {
-        Ok(()) => {}
+        Ok(staged) => staged,
         Err(TrafficError::MountGuard(error)) => return map_mount_error(&error),
         Err(error) => {
             return api_error(
@@ -99,11 +102,16 @@ async fn put_storage(
                 error.to_string(),
             );
         }
-    }
-    match state.manager.commit_storage_config(&prepared) {
-        Ok(status) => Json(build_response(&state, status, None)).into_response(),
-        Err(error) => map_manager_error(error),
-    }
+    };
+    let status = match state.manager.commit_storage_config(&prepared) {
+        Ok(status) => status,
+        Err(error) => return map_manager_error(error),
+    };
+    state
+        .traffic
+        .commit_storage_switch_locked(prepared.config, staged)
+        .await;
+    Json(build_response(&state, status, None)).into_response()
 }
 
 async fn flush_storage(State(state): State<Arc<AppState>>) -> Response {

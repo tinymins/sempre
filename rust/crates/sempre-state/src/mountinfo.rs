@@ -266,6 +266,22 @@ pub(crate) fn desktop_external_mount_root(layout: &Layout, target: &Path) -> Opt
     None
 }
 
+fn unmounted_external(
+    data_dir: PathBuf,
+    filesystem: Option<String>,
+    mount_point: Option<PathBuf>,
+) -> StorageInspection {
+    StorageInspection {
+        data_dir,
+        media_kind: StorageMediaKind::ExternalDisk,
+        filesystem,
+        mount_point,
+        available_bytes: None,
+        health: StorageHealth::Unmounted,
+        store_id: None,
+    }
+}
+
 pub(crate) fn inspect_desktop_storage_target(
     layout: &Layout,
     config: &StorageConfig,
@@ -305,6 +321,10 @@ pub(crate) fn inspect_desktop_storage_target(
         }
     };
     if is_tmpfs {
+        if config.bound_store_id.is_some() || desktop_external_mount_root(layout, &target).is_some()
+        {
+            return unmounted_external(target, filesystem, mount_point);
+        }
         return StorageInspection {
             available_bytes: available_space_near(&target),
             data_dir: target,
@@ -317,16 +337,12 @@ pub(crate) fn inspect_desktop_storage_target(
     }
 
     if let Some(ext_root) = desktop_external_mount_root(layout, &target) {
-        if !ext_root.is_dir() {
-            return StorageInspection {
-                data_dir: target,
-                media_kind: StorageMediaKind::ExternalDisk,
-                filesystem,
-                mount_point: mount_point.or(Some(ext_root)),
-                available_bytes: None,
-                health: StorageHealth::Unmounted,
-                store_id: None,
-            };
+        let root_mounted = ext_root.is_dir()
+            && covering.is_none_or(|entry| {
+                entry.mount_point != Path::new("/") && entry.mount_point != Path::new("/run")
+            });
+        if !root_mounted {
+            return unmounted_external(target, filesystem, mount_point.or(Some(ext_root)));
         }
         let health = health_for(
             &target,
@@ -345,15 +361,7 @@ pub(crate) fn inspect_desktop_storage_target(
     }
 
     if deepest_existing_ancestor(&target).is_none() {
-        return StorageInspection {
-            data_dir: target,
-            media_kind: StorageMediaKind::ExternalDisk,
-            filesystem,
-            mount_point,
-            available_bytes: None,
-            health: StorageHealth::Unmounted,
-            store_id: None,
-        };
+        return unmounted_external(target, filesystem, mount_point);
     }
 
     let health = health_for(

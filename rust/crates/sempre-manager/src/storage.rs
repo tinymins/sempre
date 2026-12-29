@@ -45,6 +45,7 @@ pub struct PreparedStorageUpdate {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CoreStorageStatus {
+    pub active_core: String,
     pub config: StorageConfig,
     pub inspection: StorageInspection,
     pub core_degraded: bool,
@@ -102,6 +103,7 @@ impl<R: VersionRunner> Manager<R> {
             .map_or(0, |meta| meta.len());
 
         Ok(CoreStorageStatus {
+            active_core,
             config,
             inspection,
             core_degraded: runtime_state.degraded,

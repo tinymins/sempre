@@ -3,7 +3,7 @@ use std::{collections::HashMap, fs, path::PathBuf, sync::Arc, time::Duration};
 use chrono::Utc;
 use sempre_state::{
     Layout, MountGuardError, StorageConfig, StorageConfigStore, StorageMediaKind,
-    inspect_storage_target, open_verified_background_handle, verify_ready_for_background,
+    inspect_storage_target, open_verified_background_handle,
 };
 
 use super::{
@@ -145,42 +145,6 @@ fn merge_ram_with_disk(
 }
 
 impl TrafficStore {
-    pub(crate) async fn apply_storage_config(
-        self: &Arc<Self>,
-        next: StorageConfig,
-    ) -> Result<(), TrafficError> {
-        let _disk_guard = self.disk_lock.lock().await;
-        let outcome = self
-            .blocking(move |store| {
-                let mut guard = store.lock()?;
-                let inner = guard.ready()?;
-                if let Some(ow) = inner.openwrt.as_mut() {
-                    let media = inspect_storage_target(&ow.layout, &next).media_kind;
-                    if media != StorageMediaKind::Tmpfs
-                        && let Err(err) = verify_ready_for_background(&ow.layout, &next)
-                    {
-                        ow.last_error = Some(err.to_string());
-                        return Err(TrafficError::MountGuard(err));
-                    }
-                    let dir_changed = ow.storage_config.data_dir != next.data_dir;
-                    ow.storage_config = next;
-                    if dir_changed {
-                        ow.last_disk_watermark = None;
-                        ow.disk_bytes = 0;
-                    }
-                    ow.last_error = None;
-                } else if inner.desktop.is_some() {
-                    super::desktop_policy::apply_desktop_storage_config(inner, &next)?;
-                }
-                Ok(())
-            })
-            .await;
-        if outcome.is_ok() {
-            self.schedule_notify.notify_waiters();
-        }
-        outcome
-    }
-
     pub(crate) fn persistence_info(&self) -> Option<super::TrafficPersistenceView> {
         let mut guard = self.lock().ok()?;
         build_persistence_view(guard.ready().ok()?)

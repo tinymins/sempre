@@ -28,6 +28,7 @@ export interface StorageInspection {
 
 export interface StorageApiResponse {
   openwrt: boolean
+  active_core?: string
   config: StorageConfig
   inspection: StorageInspection
   core_degraded: boolean
