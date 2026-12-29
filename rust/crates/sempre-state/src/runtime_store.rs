@@ -19,27 +19,24 @@ pub struct VolatileState {
 
 impl VolatileState {
     pub fn from_document(document: &Document, openwrt: bool) -> Self {
-        if openwrt {
-            Self {
-                runtime: document.runtime.clone(),
-                last_error: document.last_error.clone(),
-                subscription_last_check: document.subscription.last_check,
-                subscription_last_result: document.subscription.last_result.clone(),
-            }
-        } else {
-            Self {
-                runtime: document.runtime.clone(),
-                last_error: None,
-                subscription_last_check: None,
-                subscription_last_result: None,
-            }
+        Self {
+            runtime: document.runtime.clone(),
+            last_error: document.last_error.clone(),
+            subscription_last_check: openwrt
+                .then_some(document.subscription.last_check)
+                .flatten(),
+            subscription_last_result: if openwrt {
+                document.subscription.last_result.clone()
+            } else {
+                None
+            },
         }
     }
 
     pub fn apply_to(&self, document: &mut Document, openwrt: bool) {
         document.runtime = self.runtime.clone();
+        document.last_error.clone_from(&self.last_error);
         if openwrt {
-            document.last_error.clone_from(&self.last_error);
             document.subscription.last_check = self.subscription_last_check;
             document
                 .subscription
@@ -54,8 +51,8 @@ impl VolatileState {
 pub(crate) fn persistent_projection(document: &Document, openwrt: bool) -> Document {
     let mut projected = document.clone();
     projected.runtime = Runtime::default();
+    projected.last_error = None;
     if openwrt {
-        projected.last_error = None;
         projected.subscription.last_check = None;
         projected.subscription.last_result = None;
     }

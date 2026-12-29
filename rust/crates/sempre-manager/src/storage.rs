@@ -84,9 +84,11 @@ impl<R: VersionRunner> Manager<R> {
                 Some(runtime_state.effective_cache_path.is_some()),
                 runtime_state.effective_cache_path,
             )
-        } else {
+        } else if active_core == "sing-box" {
             let candidate = effective_core_workdir.join("cache.db");
             (None, candidate.is_file().then_some(candidate))
+        } else {
+            (None, None)
         };
         let core_cache_bytes = effective_core_cache_path
             .as_deref()
@@ -294,11 +296,21 @@ impl<R: VersionRunner> Manager<R> {
             .map_err(|err| err.to_string())
     }
 
-    pub(crate) fn record_core_runtime_storage(&self, workdir: &Path, runtime_config: &Path) {
-        let (cache_path, remote_override) = inspect_runtime_cache_file(workdir, runtime_config);
+    pub(crate) fn record_core_runtime_storage(
+        &self,
+        core: &str,
+        workdir: &Path,
+        runtime_config: &Path,
+    ) {
+        let (cache_inspected, cache_path, remote_override) = if core == "sing-box" {
+            let (path, remote) = inspect_runtime_cache_file(workdir, runtime_config);
+            (true, path, remote)
+        } else {
+            (false, None, None)
+        };
         if let Ok(mut guard) = self.storage_runtime.state.lock() {
             guard.effective_workdir = Some(workdir.to_path_buf());
-            guard.cache_inspected = true;
+            guard.cache_inspected = cache_inspected;
             guard.effective_cache_path = cache_path;
             guard.remote_cache_path_override = remote_override;
         }

@@ -220,11 +220,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
             document.runtime.last_transition = Some(now);
             Ok(())
         };
-        if self.store.layout().openwrt {
-            self.store.update_volatile_best_effort(apply)?;
-        } else {
-            self.store.update(apply)?;
-        }
+        self.store.update_volatile_best_effort(apply)?;
         Ok(())
     }
 }

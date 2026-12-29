@@ -20,6 +20,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
         &self,
         core: &str,
         binary: &Path,
+        workdir: &Path,
         config: &Path,
     ) -> Result<(Option<Source>, crate::rule_bootstrap::RuleBootstrap), ManagerError> {
         // OpenWrt bypasses domestic traffic in nft, and runs a published configuration as is.
@@ -40,7 +41,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
             }
             return Ok((None, crate::rule_bootstrap::RuleBootstrap::default()));
         }
-        let source = self.prepare_cn_source(binary, config).await;
+        let source = self.prepare_cn_source(binary, workdir, config).await;
         let rules = crate::rule_bootstrap::RuleBootstrap::prepare(&self.fetcher, config)?;
         match source {
             Ok(source) => Ok((source, rules)),
@@ -80,6 +81,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
     pub(crate) async fn prepare_cn_source(
         &self,
         binary: &Path,
+        workdir: &Path,
         config: &Path,
     ) -> Result<Option<Source>, ManagerError> {
         if !self.network_settings.read().cn_direct_routes {
@@ -138,11 +140,7 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
                 .ok_or_else(|| invalid("CN rule file has no path"))?,
         );
         if path.is_relative() {
-            path = config
-                .parent()
-                .and_then(Path::parent)
-                .ok_or_else(|| invalid("runtime has no working directory"))?
-                .join(path);
+            path = workdir.join(path);
         }
         Ok(Some(Source {
             path,

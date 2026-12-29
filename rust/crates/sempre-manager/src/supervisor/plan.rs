@@ -60,18 +60,18 @@ impl<R: VersionRunner + ValidationRunner> Manager<R> {
         if deployment.core == "sing-box" {
             if self.store.layout().openwrt {
                 self.adapt_openwrt_local_dns(&runtime.config);
-                self.record_core_runtime_storage(&data, &runtime.config);
             } else {
                 self.adapt_fakeip_runtime(&runtime.config);
             }
         }
+        self.record_core_runtime_storage(&deployment.core, &data, &runtime.config);
         let dns_rule_files = if deployment.core == "sing-box" {
             crate::dns_rule_files::prepare(&runtime.config, &config, &self.dns_settings.read())?
         } else {
             None
         };
         let (cn_source, rules) = self
-            .prepare_cn_rules(&deployment.core, &binary, &runtime.config)
+            .prepare_cn_rules(&deployment.core, &binary, &data, &runtime.config)
             .await?;
         let mut transparent = self
             .prepare_dns_transparent_plan(&document, &deployment, &reference, &runtime.config)

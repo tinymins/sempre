@@ -191,11 +191,7 @@ pub fn record_failure<R: VersionRunner + ValidationRunner>(
         document.runtime.last_transition = Some(now);
         Ok(())
     };
-    if manager.store.layout().openwrt {
-        manager.store.update_volatile_best_effort(apply)?;
-    } else {
-        manager.store.update(apply)?;
-    }
+    manager.store.update_volatile_best_effort(apply)?;
     manager.startup_tasks.failure(stage, error);
     Ok(())
 }
