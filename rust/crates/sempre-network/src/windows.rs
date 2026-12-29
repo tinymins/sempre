@@ -75,27 +75,29 @@ fn unicast() -> Result<Vec<MIB_UNICASTIPADDRESS_ROW>, NetworkError> {
 }
 
 #[allow(unsafe_code)] // GUID/LUID/index conversion uses local initialized output buffers.
+fn guid_to_ipv4_index(adapter_name: &str) -> Result<(String, u32), NetworkError> {
+    let guid = adapter_name.trim_matches(['{', '}']).to_ascii_lowercase();
+    let raw = u128::from_str_radix(&guid.replace('-', ""), 16).map_err(io::Error::other)?;
+    let guid_value = GUID::from_u128(raw);
+    let mut luid = NET_LUID_LH::default();
+    let mut index = 0;
+    // SAFETY: all input/output pointers refer to initialized, live local values.
+    status("ConvertInterfaceGuidToLuid", unsafe {
+        ConvertInterfaceGuidToLuid(&raw const guid_value, &raw mut luid)
+    })?;
+    status("ConvertInterfaceLuidToIndex", unsafe {
+        ConvertInterfaceLuidToIndex(&raw const luid, &raw mut index)
+    })?;
+    Ok((guid, index))
+}
+
 pub fn adapters() -> Result<Vec<Adapter>, NetworkError> {
     let unicast = unicast()?;
     ipconfig::get_adapters()
         .map_err(io::Error::other)?
         .into_iter()
         .map(|adapter| {
-            let guid = adapter
-                .adapter_name()
-                .trim_matches(['{', '}'])
-                .to_ascii_lowercase();
-            let raw = u128::from_str_radix(&guid.replace('-', ""), 16).map_err(io::Error::other)?;
-            let guid_value = GUID::from_u128(raw);
-            let mut luid = NET_LUID_LH::default();
-            let mut index = 0;
-            // SAFETY: all input/output pointers refer to initialized, live local values.
-            status("ConvertInterfaceGuidToLuid", unsafe {
-                ConvertInterfaceGuidToLuid(&raw const guid_value, &raw mut luid)
-            })?;
-            status("ConvertInterfaceLuidToIndex", unsafe {
-                ConvertInterfaceLuidToIndex(&raw const luid, &raw mut index)
-            })?;
+            let (guid, index) = guid_to_ipv4_index(adapter.adapter_name())?;
             let addresses = unicast
                 .iter()
                 .filter(|row| {
@@ -282,35 +284,24 @@ pub fn primary_system_dns() -> Result<Option<IpAddr>, NetworkError> {
         if usable_dns.is_empty() {
             continue;
         }
-        let guid = adapter
-            .adapter_name()
-            .trim_matches(['{', '}'])
-            .to_ascii_lowercase();
-        let Ok(raw) = u128::from_str_radix(&guid.replace('-', ""), 16) else {
-            continue;
-        };
-        let guid_value = GUID::from_u128(raw);
-        let mut luid = NET_LUID_LH::default();
-        let mut v4_idx = 0;
-        // SAFETY: local initialized GUID/LUID/index buffers.
-        let has_v4_idx = unsafe {
-            ConvertInterfaceGuidToLuid(&raw const guid_value, &raw mut luid) == NO_ERROR
-                && ConvertInterfaceLuidToIndex(&raw const luid, &raw mut v4_idx) == NO_ERROR
-        };
+        let v4_idx = guid_to_ipv4_index(adapter.adapter_name())
+            .ok()
+            .map(|(_, idx)| idx);
         let v6_idx = adapter.ipv6_if_index();
-        let v4_connected = has_v4_idx && interface(v4_idx, false).is_ok_and(|row| row.Connected);
+        let v4_connected =
+            v4_idx.is_some_and(|idx| interface(idx, false).is_ok_and(|row| row.Connected));
         let v6_connected = v6_idx != 0 && interface(v6_idx, true).is_ok_and(|row| row.Connected);
         if !v4_connected && !v6_connected {
             continue;
         }
 
         let first = usable_dns[0];
-        if v4_match.is_none() && has_v4_idx && best_v4_idx == Some(v4_idx) {
+        if v4_match.is_none() && v4_idx.is_some() && best_v4_idx == v4_idx {
             v4_match = Some(first);
         }
         if v6_match.is_none()
             && ((v6_idx != 0 && best_v6_idx == Some(v6_idx))
-                || (has_v4_idx && best_v6_idx == Some(v4_idx)))
+                || (v4_idx.is_some() && best_v6_idx == v4_idx))
         {
             v6_match = Some(first);
         }
